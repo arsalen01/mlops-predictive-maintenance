@@ -69,7 +69,11 @@ pipeline {
                             if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_BACKEND}" | grep -q '/'; then
                                 if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_BACKEND}" | grep -q '/'; then
                                 if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_BACKEND}" | grep -q '/'; then
+                                if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_BACKEND}" | grep -q '/'; then
                                 docker push ${IMAGE_BACKEND}:${IMAGE_TAG} || true
+                            else
+                                echo "Skipping docker push for local image ${IMAGE_BACKEND}:${IMAGE_TAG}"
+                            fi || true
                             else
                                 echo "Skipping docker push for local image ${IMAGE_BACKEND}:${IMAGE_TAG}"
                             fi || true
@@ -92,7 +96,11 @@ pipeline {
                             if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_FRONTEND}" | grep -q '/'; then
                                 if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_FRONTEND}" | grep -q '/'; then
                                 if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_FRONTEND}" | grep -q '/'; then
+                                if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_FRONTEND}" | grep -q '/'; then
                                 docker push ${IMAGE_FRONTEND}:${IMAGE_TAG} || true
+                            else
+                                echo "Skipping docker push for local image ${IMAGE_FRONTEND}:${IMAGE_TAG}"
+                            fi || true
                             else
                                 echo "Skipping docker push for local image ${IMAGE_FRONTEND}:${IMAGE_TAG}"
                             fi || true
