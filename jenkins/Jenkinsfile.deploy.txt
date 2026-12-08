@@ -14,7 +14,7 @@ pipeline {
         DAGSHUB_USER             = '<utilisateur-dagshub>'
         DAGSHUB_REPO             = '<depot-dagshub>'
         DAGSHUB_TOKEN            = credentials('dagshub-token')
-        MLFLOW_TRACKING_URI      = "https://dagshub.com/${DAGSHUB_USER}/${DAGSHUB_REPO}.mlflow"
+        MLFLOW_TRACKING_URI      = 'sqlite:////tmp/mlflow.db'
         MLFLOW_TRACKING_USERNAME = "${DAGSHUB_USER}"
         MLFLOW_TRACKING_PASSWORD = credentials('dagshub-token')
 
