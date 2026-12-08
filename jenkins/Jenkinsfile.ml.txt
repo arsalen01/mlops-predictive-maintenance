@@ -51,6 +51,9 @@ pipeline {
                         dvc pull data/raws/maintenance_ref.csv data/raws/new_data.csv --jobs 1
                     else
                         cp -f /workspace/data/raws/*.csv data/raws/ 2>/dev/null || true
+                        if [ ! -f data/raws/new_data.csv ] && [ -f jenkins/simulate_new_data.py ]; then
+                            python3 jenkins/simulate_new_data.py
+                        fi
                         ls -la data/raws/
                     fi
                 '''
