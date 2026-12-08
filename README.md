@@ -1,10 +1,55 @@
 # Industrial Predictive Maintenance — End-to-End MLOps Pipeline
 
-An end-to-end MLOps platform for predicting industrial machine failures using the **AI4I 2020 Predictive Maintenance** dataset. This project automates exploratory data analysis, strict schema validation, stratified preprocessing, MLflow experiment tracking, Champion/Challenger model promotion, Docker containerization, Jenkins CI/CD orchestration, and local Kubernetes deployment on Docker Desktop.
+An end-to-end MLOps platform for **AI4I 2020** machine-failure detection. It retains the full operating stack: **DVC/DagsHub, MLflow, Jenkins, FastAPI, Next.js, Docker, Kubernetes, Prometheus, Pushgateway, Evidently, Deepchecks, and Alertmanager-to-Slack**.
+
+The model uses six inputs: `Type`, `Air temperature [K]`, `Process temperature [K]`, `Rotational speed [rpm]`, `Torque [Nm]`, and `Tool wear [min]`. The binary target is `Machine failure` (`0` = normal, `1` = failure).
 
 ---
 
-## Architecture & Local Deployment Stack
+## Architecture and Workflows
+
+```mermaid
+flowchart LR
+  DVC[DVC + DagsHub: maintenance_ref.csv and new_data.csv]
+  JML[Jenkins ML pipeline]
+  DC[Blocking Deepchecks validation]
+  ED[Evidently drift check: >30%]
+  ML[Four-model training and Champion/Challenger]
+  SG[11 held-out failure scenarios: >=9 required]
+  REG[MLflow Registry: champion alias]
+  JD[Jenkins deploy pipeline]
+  IMG[Immutable build-commit Docker images]
+  K8S[Kubernetes: predictive-maintenance]
+  API[FastAPI prediction and metrics]
+  UI[Next.js dashboard]
+  PG[Prometheus + Pushgateway]
+  SL[Alertmanager -> Slack]
+
+  DVC --> JML --> DC --> ED
+  ED -->|drift > 30%| ML --> SG --> REG
+  REG --> JD --> IMG --> K8S
+  K8S --> API
+  UI --> API
+  API --> PG --> SL
+  JML --> PG
+```
+
+### Data and Model Pipeline
+1. **DVC** restores both the reference population and the current labeled batch.
+2. **Deepchecks** schema/value validation and data-integrity suites act as blocking gates.
+3. **Evidently** compares the six sensor-feature distributions. A drift share **greater than 30%** triggers continuous training.
+4. **Jenkins** trains LightGBM, XGBoost, Random Forest, and Logistic Regression candidates and logs validation/test metrics and sklearn pipelines to the `machine_failure_detection` MLflow experiment.
+5. The top validation PR-AUC challenger is compared with the current MLflow `champion`. Before changing the alias, the candidate must detect at least **9 of 11** held-out machine failures.
+6. Jenkins publishes drift metrics to `/update-drift-metrics` and CI/scenario outcomes to Prometheus Pushgateway.
+
+### Deployment and Serving
+The deploy pipeline resolves `models:/Machine_Failure_Detection@champion` from MLflow Registry, stages that exact registry model for the image build, and builds backend/frontend images tagged with `<build-number>-<commit-sha>`. It deploys with `kubectl set image`; failed rollouts call `kubectl rollout undo`. Kubernetes resources live in namespace `predictive-maintenance`.
+
+FastAPI serves `/predict`, `/predictCSV`, `/metrics`, `/metrics-summary`, `/drift-status`, `/drift-report`, and the protected `/update-drift-metrics` endpoint. Prometheus scrapes `/metrics`; Alertmanager routes maintenance alerts to Slack.
+
+---
+
+## Local Deployment Stack (`docker-desktop`)
 
 | Component | Where It Runs | Access / Endpoint |
 | :--- | :--- | :--- |
@@ -19,31 +64,40 @@ An end-to-end MLOps platform for predicting industrial machine failures using th
 
 ---
 
-## Step 1: Exploratory Data Analysis (EDA)
+## Repository Layout
 
-The reference dataset (`maintenance_ref.csv`) contains **10,000 rows** and **14 columns**, with 6 core sensor/machine input features (`Type`, `Air temperature [K]`, `Process temperature [K]`, `Rotational speed [rpm]`, `Torque [Nm]`, `Tool wear [min]`) and the binary target `Machine failure`.
+```text
+.dvc/                 DVC configuration
+backend/              FastAPI service and Dockerfile
+frontend/             Next.js dashboard and Dockerfile
+jenkins/              ML/deploy pipelines and automation scripts
+k8s/                  application, namespace, ingress, monitoring, and alert manifests
+notebooks/            EDA, preprocessing, model training, and MLflow registry
+test/                 API, promotion, validation, and scenario-gate tests
+testing/              Deepchecks suite and isolated dependencies
+docs/screenshots/     Visual walkthrough screenshots
+docker-compose.yml    local API + frontend stack
+.env.example          environment-variable template
+requirements.txt      Python training/API dependencies
+```
 
-* **Data Quality:** `0` missing values and `0` duplicate rows.
-* **Class Imbalance:** `9,661` normal operations (`96.61%`) vs. `339` failures (`3.390%`).
-* **Key Signals:** Failure density shifts strongly toward higher `Torque [Nm]` values; `Air temperature [K]` and `Process temperature [K]` correlate at `0.88`, while `Rotational speed [rpm]` and `Torque [Nm]` correlate at `-0.88`.
+---
 
-### Dataset Loading & Schema Check
-![Dataset Overview](docs/screenshots/1.png)
+## Step-by-Step Visual Walkthrough
+
+### Step 1: Exploratory Data Analysis (EDA)
+The reference dataset (`maintenance_ref.csv`) contains **10,000 rows** and **14 columns**, with `0` missing values and `0` duplicate rows. The target `Machine failure` is heavily imbalanced (`9,661` normal operations vs. `339` failures, `3.390%`). Failure density shifts strongly toward higher `Torque [Nm]` values.
+
+![Dataset Loading](docs/screenshots/1.png)
 ![Schema Validation](docs/screenshots/2.png)
-
-### Summary Statistics & Class Imbalance
 ![Summary Statistics](docs/screenshots/3.png)
-
-### Failure Distributions & Sensor Correlations
 ![Failure Distributions](docs/screenshots/4.png)
 ![Sensor Correlations](docs/screenshots/5.png)
 
 ---
 
-## Step 2: Data Validation & Stratified Preprocessing
-
-Before model training, strict validation checks verify all required columns, non-null values, binary target values (`{0, 1}`), and valid machine types (`{L, M, H}`). The dataset is then split using stratified sampling to preserve the `3.39%` failure rate across all splits and saved to `artifacts/preprocessing/preprocessed_data.pkl`:
-
+### Step 2: Data Validation & Stratified Preprocessing
+Strict validation checks verify required columns, non-null values, binary target values (`{0, 1}`), and valid machine types (`{L, M, H}`). The dataset is split using stratified sampling and saved to `artifacts/preprocessing/preprocessed_data.pkl`:
 * **Train:** `7,000` rows (`237` failures)
 * **Validation:** `1,500` rows (`51` failures)
 * **Test:** `1,500` rows (`51` failures)
@@ -53,9 +107,8 @@ Before model training, strict validation checks verify all required columns, non
 
 ---
 
-## Step 3: Experiment Tracking & Model Selection (MLflow)
-
-MLflow is initialized with a local SQLite tracking backend (`mlflow.db`) under the `machine_failure_detection` experiment. Four candidate classifiers are trained, evaluated, and ranked by **Validation PR-AUC** to handle class imbalance:
+### Step 3: Experiment Tracking & Model Selection (MLflow)
+Four candidate classifiers are trained and logged to MLflow under the `machine_failure_detection` experiment, ranked by **Validation PR-AUC**:
 
 | Model | Val PR-AUC | Val ROC-AUC | Val Recall | Test PR-AUC | Test ROC-AUC | Train Time (s) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -64,40 +117,32 @@ MLflow is initialized with a local SQLite tracking backend (`mlflow.db`) under t
 | **XGBoost** | 0.6602 | 0.9800 | 0.8627 | 0.7629 | 0.9697 | 0.98 |
 | **LogisticRegression** | 0.3829 | 0.8750 | 0.7255 | 0.3856 | 0.9034 | 0.07 |
 
-**LightGBM** is selected as the initial challenger and registered as `models:/Machine_Failure_Detection@champion`.
+**LightGBM** is selected and registered as `models:/Machine_Failure_Detection@champion`.
 
 ![MLflow SQLite Initialization](docs/screenshots/111.png)
-![LightGBM and XGBoost Training Logs](docs/screenshots/222.png)
+![Model Training Logs](docs/screenshots/222.png)
 ![Model Comparison Table](docs/screenshots/333.png)
 ![Champion Challenger Selection](docs/screenshots/444.png)
 
 ---
 
-## Step 4: Model Export & Docker Compose Verification
-
-The champion model is exported from the MLflow registry to `artifacts/mlflow/Machine_Failure_Detection/1.0.0/model.pkl` so it can be packaged directly into the FastAPI backend image. Both the API and frontend services are then built and verified locally with Docker Compose.
+### Step 4: Model Export & Docker Compose Verification
+Export the champion model from MLflow Registry and verify the local API + Frontend containers with Docker Compose:
 
 ```powershell
-# Export champion model from MLflow registry
-python -c "import pickle, mlflow.sklearn; from pathlib import Path; mlflow.set_tracking_uri('sqlite:///mlflow.db'); m = mlflow.sklearn.load_model('models:/Machine_Failure_Detection@champion'); p = Path('artifacts/mlflow/Machine_Failure_Detection/1.0.0/model.pkl'); p.parent.mkdir(parents=True, exist_ok=True); pickle.dump(m, p.open('wb')); print('Saved:', p)"
-
-# Build and start services locally
+python jenkins/register_best_model.py --export-champion
 docker compose up -d --build
 ```
 
-![Export Champion Model](docs/screenshots/Model_Pulling.png)
+![Model Export from MLflow](docs/screenshots/Model_Pulling.png)
 ![Docker Image Build](docs/screenshots/buildDocker.png)
 ![Docker Compose Port Check](docs/screenshots/3333.png)
-![Docker Compose Up Healthy](docs/screenshots/4444.png)
+![Docker Compose Running](docs/screenshots/4444.png)
 
 ---
 
-## Step 5: CI/CD Automation with Jenkins
-
-A custom Jenkins Docker image (`mlops-jenkins`) is built with Python 3.11, `kubectl`, Deepchecks, and MLflow dependencies to orchestrate two automated pipelines:
-
-1. **`ml-pipeline`**: Runs data validation, drift detection, model retraining, and Champion/Challenger promotion checks (`Finished: SUCCESS`).
-2. **`deploy-pipeline`**: Exports the champion model, builds versioned Docker images (`maintenance-backend:6-34fbfc3` and `maintenance-frontend:6-34fbfc3`), and performs a rolling Kubernetes deployment (`Finished: SUCCESS`).
+### Step 5: CI/CD Automation with Jenkins
+Build the custom Jenkins image (`jenkins/Dockerfile`) with Python 3.11, `kubectl`, Deepchecks, and MLflow, then run `ml-pipeline` and `deploy-pipeline`:
 
 ```powershell
 docker build -t mlops-jenkins -f jenkins\Dockerfile .
@@ -105,47 +150,37 @@ docker build -t mlops-jenkins -f jenkins\Dockerfile .
 
 ![Jenkins Docker Image Build](docs/screenshots/1.1.png)
 ![Jenkins Plugin Setup](docs/screenshots/2.2.png)
-![Jenkins ML Pipeline Initial Run](docs/screenshots/3.3.png)
+![Jenkins Pipeline History](docs/screenshots/3.3.png)
 ![ML Pipeline Success](docs/screenshots/SUCESS%20ML_PIPELINE.png)
 ![Deploy Pipeline Success](docs/screenshots/SUCESS_DEPLOY.png)
 
 ---
 
-## Step 6: Local Kubernetes Deployment (`docker-desktop`)
-
-The application is deployed to Docker Desktop's local Kubernetes cluster inside the `predictive-maintenance` namespace using `imagePullPolicy: IfNotPresent` for locally built images.
+### Step 6: Local Kubernetes Deployment (`docker-desktop`)
+Deploy the manifests to the `predictive-maintenance` namespace and port-forward the frontend service:
 
 ```powershell
-# Switch context and apply manifests
 kubectl config use-context docker-desktop
 kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/backend/
 kubectl apply -f k8s/frontend/
-
-# Verify pods and services
 kubectl get pods,svc -n predictive-maintenance
-
-# Port-forward the frontend service
 kubectl port-forward -n predictive-maintenance svc/maintenance-frontend-service 3001:3000
 ```
 
-![Docker Desktop Kubernetes Running](docs/screenshots/2.1.png)
+![Docker Desktop Kubernetes Enabled](docs/screenshots/2.1.png)
 ![Applying Kubernetes Manifests](docs/screenshots/3.1.png)
-![Pods Running](docs/screenshots/4.1.png)
+![Kubernetes Pods Running](docs/screenshots/4.1.png)
 ![Port Forwarding Frontend](docs/screenshots/5.1.png)
 
 ---
 
-## Step 7: Live Inference, Web UI & Operations Monitor
+### Step 7: Live Inference, Web UI & Operations Monitor
 
-### FastAPI Endpoint Verification (`http://localhost:30080`)
-Verify health, model metadata, and live `/predict` inference directly from PowerShell:
-
+#### FastAPI Endpoint Verification (`http://localhost:30080`)
 ```powershell
-# Health check
 curl.exe -s http://localhost:30080/health
 
-# High-stress failure prediction test
 @'
 {
   "Type": "L",
@@ -158,38 +193,48 @@ curl.exe -s http://localhost:30080/health
 '@ | curl.exe -s -X POST http://localhost:30080/predict -H "Content-Type: application/json" -d "@-"
 ```
 
-**Expected High-Risk Response:**
-```json
-{
-  "results": [
-    {
-      "predicted_failure": 1,
-      "failure_probability": 0.996525,
-      "risk_status": "high"
-    }
-  ],
-  "threshold": 0.8314087640828889,
-  "count": 1
-}
-```
+![High Risk API Response](docs/screenshots/4.4.png)
 
-![High-Risk API Prediction Verification](docs/screenshots/4.4.png)
-
-### Web Application (`http://localhost:3001`)
-The Next.js frontend provides single-machine failure risk assessment, batch CSV scoring, and a real-time Operations Monitor displaying model readiness (`CHAMPION READY`), drift status (`Drift stable · 0.0%`), and P95 inference latency (`48 ms`).
+#### Web Application (`http://localhost:3001`)
+The Next.js dashboard provides single-machine risk assessment, batch CSV scoring, and a live Operations Monitor showing model readiness (`CHAMPION READY`), drift status (`Drift stable · 0.0%`), and P95 latency (`48 ms`).
 
 ![Landing Page](docs/screenshots/11111.jpg)
 ![Sensor Input Form](docs/screenshots/22222.jpg)
-![Normal Operating Prediction](docs/screenshots/33333.jpg)
+![Normal Risk Prediction](docs/screenshots/33333.jpg)
 ![High Risk Failure Alert](docs/screenshots/44444.jpg)
 ![Operations Monitor](docs/screenshots/Monitoring_5.jpg)
 
 ---
 
-## Push to GitHub
+## Dataset Setup, Tests & Configuration
 
-```powershell
-git add README.md docs/screenshots/
-git commit -m "docs: update README with full MLOps walkthrough and screenshots"
-git push origin main
+### Dataset & DVC
+1. Place the **AI4I 2020** dataset at `data/raws/maintenance_ref.csv`.
+2. Generate a simulated incoming batch for drift testing: `python jenkins/simulate_new_data.py`.
+3. Track datasets with DVC:
+   ```bash
+   dvc add data/raws/maintenance_ref.csv data/raws/new_data.csv
+   dvc push
+   ```
+
+### Tests and Operational Checks
+```bash
+pytest -q test/
+python test/test_maintenance_scenario.py
+python jenkins/validate_data.py
+python jenkins/drift_detection.py
 ```
+
+### Environment Variables
+
+| Variable | Default | Purpose |
+| :--- | :---: | :--- |
+| `MLFLOW_EXPERIMENT_NAME` | `machine_failure_detection` | MLflow experiment name |
+| `MLFLOW_REGISTERED_MODEL` | `Machine_Failure_Detection` | Registered model name |
+| `DRIFT_THRESHOLD` | `0.3` | Retrain when drift share exceeds this value |
+| `MIN_DETECTED` | `9` | Minimum held-out failures detected out of 11 |
+| `MIN_IMPROVEMENT` | `0.0` | Required PR-AUC improvement over champion |
+| `FAILURE_THRESHOLD` | model metadata / `0.5` | API binary risk threshold |
+| `API_ADMIN_TOKEN` | unset | Protects drift update/report upload endpoints |
+| `API_URL` | Jenkins-specific | Backend URL used by the drift publisher |
+| `PUSHGATEWAY_URL` | Jenkins-specific | Pushgateway URL for CI/scenario metrics |
