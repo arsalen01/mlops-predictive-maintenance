@@ -1,17 +1,17 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: fraud-backend-monitor
+  name: maintenance-backend-monitor
   namespace: monitoring
   labels:
     release: monitoring
 spec:
   selector:
     matchLabels:
-      app: fraud-backend
+      app: maintenance-backend
   namespaceSelector:
     matchNames:
-      - fraud-detection
+      - predictive-maintenance
   endpoints:
     - port: http
       path: /metrics

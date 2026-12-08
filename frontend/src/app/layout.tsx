@@ -5,8 +5,8 @@ import Navbar from '../components/NavBar';
 import AnimatedBackground from '../components/AnimatedBackground';
 
 export const metadata: Metadata = {
-  title: 'FraudGuard ',
-  description: 'Real-time credit card fraud detection powered by machine learning.',
+  title: 'Predictive Maintenance',
+  description: 'Industrial machine-failure risk monitoring powered by machine learning.',
   icons: {
     icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="%232d5be3"><path d="M13 2L4.5 13.5H11L10 22L20.5 10H14L13 2Z"/></svg>',
   },

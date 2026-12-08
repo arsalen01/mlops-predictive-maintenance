@@ -1,82 +1,70 @@
-"""
-Champion / challenger, promotion dans le registre MLflow et export du modèle servi.
+"""Compare, scenario-test, and promote the best MLflow maintenance candidate."""
 
-    python3 jenkins/register_best_model.py                  # pipeline ML (après train_model.py)
-    python3 jenkins/register_best_model.py --export-champion # pipeline de déploiement
-
-Pipeline ML :
-  1. le challenger est le meilleur run, selon val_pr_auc, du dernier lot
-     d'entraînement (artifacts/jenkins/ct_batch.txt écrit par train_model.py ;
-     à défaut, de toute l'expérience CT) ;
-  2. le champion est la version du modèle enregistré qui porte l'alias « champion »
-     (repli : la version au stage Production) ;
-  3. le challenger n'est enregistré et promu que s'il bat le champion de plus de
-     MIN_IMPROVEMENT (défaut 0) sur val_pr_auc ;
-  4. le champion — nouveau ou conservé — est exporté localement (model.pkl,
-     metadata.json, production.pkl) pour le test de scénario ;
-  5. la décision est écrite dans artifacts/jenkins/promotion.json (détail) et
-     promotion.txt (« true »/« false »), que le Jenkinsfile lit pour décider de
-     déclencher, ou non, le déploiement.
-
-Pipeline de déploiement : --export-champion télécharge le champion depuis le
-registre. C'est le registre MLflow, pas le remote DVC, qui fait foi pour le
-modèle servi.
-"""
 import argparse
 import json
 import os
 import pickle
-import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
 
-import mlflow
-import mlflow.sklearn
+import numpy as np
+import pandas as pd
 from dotenv import load_dotenv
-from mlflow.tracking import MlflowClient
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / '.env')
+load_dotenv(BASE_DIR / ".env")
 
-EXPERIMENT_NAME = os.getenv("CT_EXPERIMENT_NAME", "continuous_training_pipeline")
-REGISTERED_MODEL_NAME = os.getenv("MLFLOW_REGISTERED_MODEL", "Fraud_Detection_Production")
+EXPERIMENT_NAME = os.getenv("MLFLOW_EXPERIMENT_NAME", "machine_failure_detection")
+REGISTERED_MODEL_NAME = os.getenv("MLFLOW_REGISTERED_MODEL", "Machine_Failure_Detection")
 CHAMPION_ALIAS = "champion"
 SELECTION_METRIC = "val_pr_auc"
 MIN_IMPROVEMENT = float(os.getenv("MIN_IMPROVEMENT", "0.0"))
+MIN_DETECTED = int(os.getenv("MIN_DETECTED", "9"))
+SCENARIO_PATH = BASE_DIR / "artifacts" / "jenkins" / "scenario_cases.json"
+SCENARIO_RESULT_PATH = BASE_DIR / "artifacts" / "jenkins" / "scenario_test.json"
+PROMOTION_PATH = BASE_DIR / "artifacts" / "jenkins" / "promotion.json"
+EXPORT_DIR = BASE_DIR / "artifacts" / "mlflow" / "Machine_Failure_Detection" / "1.0.0"
 
-# Le nom du dossier est historique : il reste Best_Fraud_LightGBM quel que soit l'algorithme
-EXPORT_ROOT = BASE_DIR / "artifacts" / "mlflow" / "Best_Fraud_LightGBM"
-EXPORT_DIR = EXPORT_ROOT / "1.0.0"            # copié par backend/Dockerfile dans /app/model_registry
-PROMOTION_FILE = BASE_DIR / "artifacts" / "jenkins" / "promotion.json"
-CT_BATCH_FILE = BASE_DIR / "artifacts" / "jenkins" / "ct_batch.txt"
 
-
-def decide_promotion(challenger_run_id, challenger_score, champion_run_id, champion_score,
-                     min_improvement=MIN_IMPROVEMENT):
-    """Règle champion/challenger. Retourne (promouvoir ?, raison)."""
+def decide_promotion(
+    challenger_run_id,
+    challenger_score,
+    champion_run_id,
+    champion_score,
+    min_improvement=MIN_IMPROVEMENT,
+    scenario_passed=True,
+):
+    if not scenario_passed:
+        return False, f"scenario gate failed; at least {MIN_DETECTED}/11 detections are required"
     if champion_run_id is None:
-        return True, "aucun champion enregistré"
+        return True, "no champion is registered"
     if challenger_run_id == champion_run_id:
-        return False, "le meilleur run est déjà le champion"
+        return False, "best candidate is already the champion"
     if champion_score is None:
-        return True, f"le champion n'a pas de métrique {SELECTION_METRIC} : non comparable, remplacé"
+        return True, f"champion has no {SELECTION_METRIC}; candidate is not comparable"
     if challenger_score > champion_score + min_improvement:
-        return True, (f"challenger {challenger_score:.4f} > champion {champion_score:.4f}"
-                      f" + marge {min_improvement:.4f}")
-    return False, (f"challenger {challenger_score:.4f} <= champion {champion_score:.4f}"
-                   f" + marge {min_improvement:.4f}")
+        return True, (
+            f"challenger {challenger_score:.4f} exceeds champion {champion_score:.4f} "
+            f"by more than {min_improvement:.4f}"
+        )
+    return False, (
+        f"challenger {challenger_score:.4f} does not exceed champion {champion_score:.4f} "
+        f"by more than {min_improvement:.4f}"
+    )
 
 
-def find_challenger():
+def find_challenger(client):
+    import mlflow
+
     experiment = mlflow.get_experiment_by_name(EXPERIMENT_NAME)
     if experiment is None:
-        sys.exit(f"❌ Expérience '{EXPERIMENT_NAME}' introuvable : lancez d'abord train_model.py.")
+        raise RuntimeError(f"MLflow experiment not found: {EXPERIMENT_NAME}")
+    batch_path = BASE_DIR / "artifacts" / "jenkins" / "ct_batch.txt"
+    batch = batch_path.read_text(encoding="utf-8").strip() if batch_path.exists() else None
     filter_string = f"metrics.{SELECTION_METRIC} > 0"
-    if CT_BATCH_FILE.exists():
-        ct_batch = CT_BATCH_FILE.read_text().strip()
-        filter_string += f" and tags.ct_batch = '{ct_batch}'"
-        print(f"🔎 Challengers limités au lot d'entraînement {ct_batch}")
+    if batch:
+        filter_string += f" and tags.ct_batch = '{batch}'"
     runs = mlflow.search_runs(
         experiment_ids=[experiment.experiment_id],
         filter_string=filter_string,
@@ -84,115 +72,149 @@ def find_challenger():
         max_results=1,
     )
     if runs.empty:
-        sys.exit(f"❌ Aucun run avec la métrique {SELECTION_METRIC} dans '{EXPERIMENT_NAME}'.")
+        raise RuntimeError(f"No candidate runs found for batch {batch or 'latest'}")
     return runs.iloc[0]
 
 
 def find_champion(client):
-    """Retourne la ModelVersion du champion, ou None s'il n'y en a pas encore."""
+    from mlflow.exceptions import MlflowException
+
     try:
         return client.get_model_version_by_alias(REGISTERED_MODEL_NAME, CHAMPION_ALIAS)
-    except Exception:
-        pass
-    try:   # serveur sans prise en charge des alias : repli sur les stages
-        versions = client.get_latest_versions(REGISTERED_MODEL_NAME, stages=["Production"])
-        return versions[0] if versions else None
-    except Exception:
-        return None
+    except MlflowException as exc:
+        if getattr(exc, "error_code", None) == "RESOURCE_DOES_NOT_EXIST":
+            return None
+        raise
 
 
-def promote(client, run_id):
-    version = mlflow.register_model(f"runs:/{run_id}/model", REGISTERED_MODEL_NAME)
-    try:
-        client.set_registered_model_alias(REGISTERED_MODEL_NAME, CHAMPION_ALIAS, version.version)
-        print(f"🏷️  Alias '{CHAMPION_ALIAS}' -> version {version.version}")
-    except Exception as exc:
-        print(f"⚠️  Alias non pris en charge ({exc}) : passage au stage Production.")
-        client.transition_model_version_stage(REGISTERED_MODEL_NAME, version.version,
-                                              stage="Production", archive_existing_versions=True)
-    return version
-
-
-def export_model(client, model_version):
-    """Écrit model.pkl, metadata.json et production.pkl pour l'API et les tests."""
-    run = client.get_run(model_version.run_id)
-    metrics, params = run.data.metrics, run.data.params
-    algorithm = params.get("model_name") or run.data.tags.get("model_name", "inconnu")
-
-    model = mlflow.sklearn.load_model(f"runs:/{model_version.run_id}/model")
-    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-    with open(EXPORT_DIR / "model.pkl", "wb") as f:
-        pickle.dump(model, f)
-    shutil.copy2(EXPORT_DIR / "model.pkl", EXPORT_ROOT / "production.pkl")
-
-    metadata = {
-        "model_name": f"Best_Fraud_{algorithm}",
-        "algorithm": algorithm,
-        "registered_model": REGISTERED_MODEL_NAME,
-        "version": str(model_version.version),
-        "run_id": model_version.run_id,
-        "selection_metric": SELECTION_METRIC,
-        "threshold": float(metrics.get("val_best_threshold", 0.5)),
-        "metrics": {k: float(v) for k, v in sorted(metrics.items()) if k.startswith(("val_", "test_"))},
-        "exported_at": datetime.now().isoformat(timespec="seconds"),
+def evaluate_scenarios(model, threshold):
+    if not SCENARIO_PATH.is_file():
+        raise FileNotFoundError(f"Scenario inputs are missing: {SCENARIO_PATH}")
+    scenarios = json.loads(SCENARIO_PATH.read_text(encoding="utf-8"))
+    if len(scenarios) != 11:
+        raise ValueError(f"Expected 11 held-out failure cases, found {len(scenarios)}")
+    probabilities = np.asarray(model.predict_proba(pd.DataFrame(scenarios)))[:, 1]
+    detected = int((probabilities >= threshold).sum())
+    return {
+        "detected": detected,
+        "total": 11,
+        "detection_rate": detected / 11,
+        "threshold": threshold,
+        "min_detected": MIN_DETECTED,
+        "passed": detected >= MIN_DETECTED,
     }
-    (EXPORT_DIR / "metadata.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
-    print(f"✅ Champion exporté : {metadata['model_name']} v{metadata['version']} "
-          f"(seuil {metadata['threshold']:.3f}) -> {EXPORT_DIR}")
-    return metadata
+
+
+def write_scenario_result(result):
+    SCENARIO_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SCENARIO_RESULT_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
 def run_ml_pipeline(client):
-    challenger = find_challenger()
-    challenger_id = challenger.run_id
-    challenger_score = float(challenger[f"metrics.{SELECTION_METRIC}"])
-    print(f"🥊 Challenger : {challenger.get('params.model_name', '?')} ({challenger_id}) "
-          f"{SELECTION_METRIC}={challenger_score:.4f}")
+    import mlflow
+    import mlflow.sklearn
+
+    challenger = find_challenger(client)
+    challenger_id = challenger["run_id"]
+    score = float(challenger[f"metrics.{SELECTION_METRIC}"])
+    threshold = float(challenger.get("params.decision_threshold", 0.5))
+    model = mlflow.sklearn.load_model(f"runs:/{challenger_id}/model")
+    scenario = evaluate_scenarios(model, threshold)
+    write_scenario_result(scenario)
 
     champion = find_champion(client)
     champion_score = None
     if champion is not None:
         champion_score = client.get_run(champion.run_id).data.metrics.get(SELECTION_METRIC)
-        shown = "absent" if champion_score is None else f"{champion_score:.4f}"
-        print(f"👑 Champion   : version {champion.version} ({champion.run_id}) {SELECTION_METRIC}={shown}")
+    promoted, reason = decide_promotion(
+        challenger_id,
+        score,
+        champion.run_id if champion else None,
+        champion_score,
+        scenario_passed=scenario["passed"],
+    )
+    if not promoted and scenario["passed"]:
+        reason = f"{reason}; scenario gate {scenario['detected']}/11"
+    elif not scenario["passed"]:
+        reason = (
+            f"{reason}; candidate detected {scenario['detected']}/11 "
+            f"(minimum {MIN_DETECTED})"
+        )
 
-    promoted, reason = decide_promotion(challenger_id, challenger_score,
-                                        champion.run_id if champion else None, champion_score)
-    print(("✅ PROMOTION : " if promoted else "⏸️  PAS DE PROMOTION : ") + reason)
+    champion_version = champion
     if promoted:
-        champion = promote(client, challenger_id)
+        registered = mlflow.register_model(f"runs:/{challenger_id}/model", REGISTERED_MODEL_NAME)
+        client.set_model_version_tag(REGISTERED_MODEL_NAME, registered.version, "threshold", str(threshold))
+        client.set_model_version_tag(
+            REGISTERED_MODEL_NAME, registered.version, "scenario_detected", str(scenario["detected"])
+        )
+        client.set_model_version_tag(REGISTERED_MODEL_NAME, registered.version, "scenario_total", "11")
+        client.set_registered_model_alias(
+            REGISTERED_MODEL_NAME, CHAMPION_ALIAS, registered.version
+        )
+        champion_version = registered
 
-    metadata = export_model(client, champion)
-    PROMOTION_FILE.parent.mkdir(parents=True, exist_ok=True)
-    PROMOTION_FILE.write_text(json.dumps({
+    details = {
         "promoted": promoted,
         "reason": reason,
-        "challenger": {"run_id": challenger_id, SELECTION_METRIC: challenger_score},
-        "champion": {"version": metadata["version"], "run_id": metadata["run_id"]},
-    }, indent=2, ensure_ascii=False))
-    PROMOTION_FILE.with_suffix(".txt").write_text("true" if promoted else "false")
+        "challenger": {"run_id": challenger_id, SELECTION_METRIC: score},
+        "champion": (
+            {"version": str(champion_version.version), "run_id": champion_version.run_id}
+            if champion_version
+            else None
+        ),
+        "scenario": scenario,
+    }
+    PROMOTION_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PROMOTION_PATH.write_text(json.dumps(details, indent=2), encoding="utf-8")
+    PROMOTION_PATH.with_suffix(".txt").write_text(
+        "true" if promoted else "false", encoding="utf-8"
+    )
+    print(json.dumps(details, indent=2))
 
 
-def run_export_champion(client):
+def export_champion(client):
+    import mlflow.sklearn
+
     champion = find_champion(client)
     if champion is None:
-        if (EXPORT_DIR / "model.pkl").exists():
-            print("⚠️  Aucun champion dans le registre : on garde le modèle récupéré par DVC.")
-            return
-        sys.exit("❌ Aucun champion dans le registre et aucun modèle local (dvc pull).")
-    export_model(client, champion)
+        raise RuntimeError("No champion alias exists in MLflow Registry")
+    model_uri = f"models:/{REGISTERED_MODEL_NAME}@{CHAMPION_ALIAS}"
+    model = mlflow.sklearn.load_model(model_uri)
+    run = client.get_run(champion.run_id)
+    threshold = float(run.data.params.get("decision_threshold", 0.5))
+    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    with (EXPORT_DIR / "model.pkl").open("wb") as stream:
+        pickle.dump(model, stream)
+    metadata = {
+        "model_name": REGISTERED_MODEL_NAME,
+        "version": str(champion.version),
+        "run_id": champion.run_id,
+        "model_uri": model_uri,
+        "algorithm": run.data.params.get("model_name", "unknown"),
+        "threshold": threshold,
+        "metrics": run.data.metrics,
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    (EXPORT_DIR / "metadata.json").write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
+    )
+    print(f"Fetched {model_uri} and staged model export at {EXPORT_DIR}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    parser.add_argument("--export-champion", action="store_true",
-                        help="télécharge le champion actuel sans rien enregistrer (pipeline de déploiement)")
-    args = parser.parse_args()
+    from mlflow.tracking import MlflowClient
 
-    print(f"📡 MLflow : {mlflow.get_tracking_uri()}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--export-champion",
+        action="store_true",
+        help="download the champion alias from MLflow for the immutable deployment image",
+    )
+    args = parser.parse_args()
     client = MlflowClient()
     if args.export_champion:
-        run_export_champion(client)
+        export_champion(client)
     else:
         run_ml_pipeline(client)
 

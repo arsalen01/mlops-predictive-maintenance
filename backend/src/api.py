@@ -1,36 +1,8 @@
-"""
-API FastAPI de détection de fraude bancaire.
+"""FastAPI service for industrial machine-failure predictions."""
 
-Endpoints publics
-    GET  /                 message d'accueil
-    GET  /live             sonde de vie (le processus répond)
-    GET  /health           sonde de disponibilité : 503 tant que modèle et processeurs ne sont pas chargés
-    GET  /features         features attendues par le modèle
-    GET  /model-info       métadonnées brutes du modèle chargé
-    GET  /model-metadata   métadonnées résumées (page Monitoring)
-    POST /predict          une transaction ou une liste de transactions (JSON)
-    POST /predictCSV       fichier CSV -> CSV enrichi des colonnes predict et fraud_probability
-    GET  /metrics          métriques Prometheus (format OpenMetrics)
-    GET  /metrics-summary  synthèse des métriques pour le frontend
-    GET  /drift-status     dernier résultat de dérive publié par Jenkins
-    GET  /drift-report     rapport HTML Evidently publié par Jenkins
-
-Endpoints réservés à Jenkins (en-tête X-API-Token exigé si API_ADMIN_TOKEN est défini)
-    POST /update-drift-metrics
-    POST /upload-drift-report
-
-Variables d'environnement
-    MODEL_REGISTRY_DIR   dossier contenant model.pkl et metadata.json
-                         (défaut : <racine>/artifacts/mlflow/Best_Fraud_LightGBM/1.0.0)
-    PROCESSORS_DIR       dossier des processeurs (lu par preprocessing.py)
-    FRAUD_THRESHOLD      force le seuil de décision (sinon metadata.json, sinon 0.5)
-    API_ADMIN_TOKEN      active la protection des endpoints d'écriture
-    CORS_ORIGINS         origines autorisées, séparées par des virgules
-    PROMETHEUS_URL       serveur Prometheus interrogé par /metrics-summary
-    DRIFT_STATE_DIR      dossier lu au démarrage pour restaurer l'état de dérive
-"""
 import io
 import json
+import logging
 import os
 import pickle
 import secrets
@@ -38,7 +10,7 @@ import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -48,30 +20,34 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from prometheus_client import Counter, Gauge, Histogram, make_asgi_app
-from pydantic import BaseModel
-from sklearn.exceptions import NotFittedError
-from sklearn.utils.validation import check_is_fitted
+from pydantic import BaseModel, ConfigDict, Field
 
-from preprocessing import PreprocessingFraud
+from preprocessing import PreprocessingMaintenance
 
 load_dotenv()
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger(__name__)
 
-# Racine du dépôt : backend/src/api.py -> remonter de deux dossiers
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MODEL_DIR = REPO_ROOT / "artifacts" / "mlflow" / "Best_Fraud_LightGBM" / "1.0.0"
+DEFAULT_MODEL_DIR = REPO_ROOT / "artifacts" / "mlflow" / "Machine_Failure_Detection" / "1.0.0"
 DEFAULT_DRIFT_STATE_DIR = REPO_ROOT / "artifacts" / "jenkins"
-DEFAULT_PROMETHEUS_URL = "http://monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090"
+DEFAULT_PROMETHEUS_URL = (
+    "http://monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090"
+)
 DEFAULT_THRESHOLD = 0.5
-FRAUD_RATE_WINDOW = 1000   # nombre de prédictions récentes utilisées pour fraud_rate_current
+PREDICTION_WINDOW = 1000
 
 app = FastAPI(
-    title="Fraud Detection API",
-    description="API de détection de transactions frauduleuses (modèle issu du registre MLflow)",
+    title="Industrial Predictive Maintenance API",
+    description="Machine-failure risk predictions from industrial sensor readings.",
     version="2.0.0",
     root_path="/api",
 )
 
-cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://fraud.local")
+cors_origins = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://predictive-maintenance.local",
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in cors_origins.split(",") if origin.strip()],
@@ -80,48 +56,57 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ============================================================================
-# Métriques Prometheus
-# ============================================================================
-
-# A. Performance du modèle
-PREDICTIONS_TOTAL = Counter('fraud_predictions_total', 'Total des prédictions par résultat', ['result'])
-FRAUD_RATE = Gauge('fraud_rate_current',
-                   f'Taux de fraude sur les {FRAUD_RATE_WINDOW} dernières prédictions (0-1)')
-PREDICTION_LATENCY = Histogram('fraud_prediction_latency_seconds',
-                               'Latence des prédictions unitaires (/predict) en secondes',
-                               buckets=[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0])
-PREDICTION_ERRORS = Counter('fraud_prediction_errors_total', 'Total des erreurs de prédiction')
-BATCH_TOTAL = Counter('fraud_batch_total', 'Total des prédictions batch CSV')
-
-# B. Modèle servi
-MODEL_VERSION = Gauge('fraud_model_version_info', 'Version du modèle en production', ['version', 'name', 'source'])
-MODEL_LOADED_STATUS = Gauge('fraud_model_loaded', 'Modèle chargé : 1=oui, 0=non')
-DECISION_THRESHOLD = Gauge('fraud_decision_threshold', 'Seuil de décision appliqué aux probabilités')
-
-# C. Service HTTP
-HTTP_REQUESTS_TOTAL = Counter('fraud_http_requests_total', 'Total des requêtes HTTP', ['method', 'endpoint', 'status'])
-HTTP_REQUEST_LATENCY = Histogram('fraud_http_request_latency_seconds', 'Latence des requêtes HTTP',
-                                 ['endpoint'], buckets=[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0])
-
-# D. Dérive (publiée par Jenkins)
-DRIFT_SCORE = Gauge('fraud_drift_score', 'Score de drift Evidently (0-1)')
-DRIFT_DETECTED_METRIC = Gauge('fraud_drift_detected', 'Drift détecté : 1=oui, 0=non')
-DRIFT_FEATURES_COUNT = Gauge('fraud_drift_features_count', 'Nombre de features driftées')
+PREDICTIONS_TOTAL = Counter(
+    "maintenance_predictions_total", "Machine predictions by outcome", ["result"]
+)
+FAILURE_RATE = Gauge(
+    "maintenance_failure_rate_current",
+    f"Failure prediction rate in the last {PREDICTION_WINDOW} predictions",
+)
+PREDICTION_LATENCY = Histogram(
+    "maintenance_prediction_latency_seconds",
+    "Latency of online machine-failure predictions",
+    buckets=[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0],
+)
+PREDICTION_ERRORS = Counter(
+    "maintenance_prediction_errors_total", "Total prediction errors"
+)
+BATCH_TOTAL = Counter("maintenance_batch_total", "Total sensor CSV batches")
+MODEL_VERSION = Gauge(
+    "maintenance_model_version_info",
+    "Model version currently serving predictions",
+    ["version", "name", "source"],
+)
+MODEL_LOADED_STATUS = Gauge("maintenance_model_loaded", "Model loaded: 1=yes, 0=no")
+DECISION_THRESHOLD = Gauge(
+    "maintenance_decision_threshold", "Failure probability decision threshold"
+)
+HTTP_REQUESTS_TOTAL = Counter(
+    "maintenance_http_requests_total",
+    "Total HTTP requests",
+    ["method", "endpoint", "status"],
+)
+HTTP_REQUEST_LATENCY = Histogram(
+    "maintenance_http_request_latency_seconds",
+    "HTTP request latency",
+    ["endpoint"],
+    buckets=[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0],
+)
+DRIFT_SCORE = Gauge("maintenance_drift_score", "Evidently dataset drift share")
+DRIFT_DETECTED_METRIC = Gauge(
+    "maintenance_drift_detected", "Drift detected: 1=yes, 0=no"
+)
+DRIFT_FEATURES_COUNT = Gauge(
+    "maintenance_drift_features_count", "Number of drifted sensor features"
+)
 
 app.mount("/metrics", make_asgi_app())
 
-# ============================================================================
-# État global
-# ============================================================================
 model = None
 preprocessor = None
 model_metadata = {}
 decision_threshold = DEFAULT_THRESHOLD
-recent_predictions = deque(maxlen=FRAUD_RATE_WINDOW)
-
-# L'état de dérive vit en mémoire : Jenkins le pousse par HTTP après chaque
-# exécution du pipeline ML. Un redémarrage du pod le remet à zéro (voir README).
+recent_predictions = deque(maxlen=PREDICTION_WINDOW)
 drift_state = {
     "drift_detected": False,
     "drift_score": 0.0,
@@ -133,210 +118,146 @@ drift_state = {
 
 
 def resolve_threshold(metadata: Optional[dict]) -> float:
-    """Seuil de décision : FRAUD_THRESHOLD > metadata.json['threshold'] > 0.5.
-
-    Utilisé par l'API et par test/test_fraud_scenario.py, pour que le test
-    valide exactement la règle de décision appliquée en production.
-    """
-    forced = os.getenv("FRAUD_THRESHOLD")
-    if forced:
-        return float(forced)
-    if metadata and metadata.get("threshold") is not None:
-        return float(metadata["threshold"])
-    return DEFAULT_THRESHOLD
+    """Resolve the configured threshold, then model metadata, then default."""
+    forced = os.getenv("FAILURE_THRESHOLD")
+    threshold = float(forced) if forced else (
+        float(metadata["threshold"])
+        if metadata and metadata.get("threshold") is not None
+        else DEFAULT_THRESHOLD
+    )
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError("FAILURE_THRESHOLD must be between 0 and 1")
+    return threshold
 
 
 def require_admin_token(x_api_token: Optional[str] = Header(default=None)):
-    """Protège les endpoints d'écriture quand API_ADMIN_TOKEN est défini."""
     expected = os.getenv("API_ADMIN_TOKEN")
     if expected and not secrets.compare_digest(x_api_token or "", expected):
-        raise HTTPException(status_code=401, detail="Jeton X-API-Token absent ou invalide")
+        raise HTTPException(status_code=401, detail="Missing or invalid X-API-Token")
 
 
-class InferencePreprocessor(PreprocessingFraud):
-    """Rejoue à l'inférence les transformations apprises à l'entraînement.
+class MachineInput(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
 
-    Attention : le feature engineering ci-dessous duplique celui de
-    PreprocessingFraud et du notebook 02. Toute nouvelle feature doit être
-    ajoutée aux deux endroits (le notebook 02, section 11, vérifie l'égalité).
-    """
+    machine_type: Literal["L", "M", "H"] = Field(alias="Type")
+    air_temperature: float = Field(alias="Air temperature [K]", allow_inf_nan=False)
+    process_temperature: float = Field(alias="Process temperature [K]", allow_inf_nan=False)
+    rotational_speed: float = Field(alias="Rotational speed [rpm]", allow_inf_nan=False)
+    torque: float = Field(alias="Torque [Nm]", allow_inf_nan=False)
+    tool_wear: float = Field(alias="Tool wear [min]", allow_inf_nan=False)
 
-    def __init__(self):
-        super().__init__()
-        self.load_processors()
-        self._check_processors()
 
-    def _check_processors(self):
-        missing = []
-        if not self.feature_names.get('all_features'):
-            missing.append('feature_names.pkl')
-        if not self.label_encoders:
-            missing.append('label_encoders.pkl')
-        try:
-            check_is_fitted(self.scaler)
-        except NotFittedError:
-            missing.append('scaler.pkl')
-        if missing:
-            raise RuntimeError(
-                f"Processeurs absents ou invalides dans {self.processor_dir} : {', '.join(missing)}. "
-                "Lancez `dvc pull artifacts/preprocessing/`."
-            )
-
-    def preprocess_inference(self, df_input: pd.DataFrame) -> pd.DataFrame:
-        df = df_input.copy()
-
-        # 1. Types
-        if 'trans_date_trans_time' in df.columns:
-            df['trans_date_trans_time'] = pd.to_datetime(df['trans_date_trans_time'])
-        if 'dob' in df.columns:
-            df['dob'] = pd.to_datetime(df['dob'])
-
-        # 2. Feature engineering
-        if 'trans_date_trans_time' in df.columns:
-            ts = df['trans_date_trans_time']
-            df['trans_hour'] = ts.dt.hour
-            df['trans_day'] = ts.dt.day
-            df['trans_month'] = ts.dt.month
-            df['trans_year'] = ts.dt.year
-            df['trans_dayofweek'] = ts.dt.dayofweek
-            df['is_weekend'] = (df['trans_dayofweek'] >= 5).astype(int)
-            df['day_period'] = df['trans_hour'].apply(self._get_period)
-            if 'dob' in df.columns:
-                df['age'] = (ts - df['dob']).dt.days / 365.25
-
-        if all(col in df.columns for col in ['lat', 'long', 'merch_lat', 'merch_long']):
-            df['distance_km'] = self._haversine_distance(df['lat'], df['long'], df['merch_lat'], df['merch_long'])
-
-        if 'amt' in df.columns:
-            df['amt_category'] = pd.cut(df['amt'], bins=[0, 50, 100, 200, float('inf')],
-                                        labels=['faible', 'moyen', 'élevé', 'très_élevé'])
-
-        # 3. Encodage : une catégorie inconnue est remplacée par la première classe connue
-        for col in self.categorical_features:
-            if col in df.columns and col in self.label_encoders:
-                le = self.label_encoders[col]
-                known = set(le.classes_)
-                values = df[col].astype(str)
-                df[col] = le.transform(values.where(values.isin(known), le.classes_[0]))
-
-        # 4. Normalisation des colonnes numériques vues à l'entraînement
-        numeric_cols = self.feature_names.get('numerical_features', [])
-        for col in numeric_cols:
-            if col not in df.columns:
-                df[col] = 0
-        if numeric_cols:
-            df[numeric_cols] = self.scaler.transform(df[numeric_cols])
-
-        # 5. Colonnes et ordre attendus par le modèle
-        all_features = self.feature_names['all_features']
-        for col in all_features:
-            if col not in df.columns:
-                df[col] = 0
-        return df[all_features]
+class DriftMetricsUpdate(BaseModel):
+    drift_detected: bool
+    drift_score: float = Field(ge=0.0, le=1.0)
+    drifted_features_count: int = Field(ge=0)
 
 
 @app.on_event("startup")
 async def startup_event():
     global model, preprocessor, model_metadata, decision_threshold
 
+    preprocessor = PreprocessingMaintenance()
+    model_dir = Path(os.getenv("MODEL_REGISTRY_DIR", str(DEFAULT_MODEL_DIR)))
+    model_path = model_dir / "model.pkl"
+    logger.info("Loading promoted MLflow champion export from %s", model_dir)
     try:
-        preprocessor = InferencePreprocessor()
-        print("✅ Processeurs chargés.")
-    except Exception as e:
-        preprocessor = None
-        print(f"❌ Processeurs non chargés : {e}")
-
-    model_dir = Path(os.getenv('MODEL_REGISTRY_DIR', str(DEFAULT_MODEL_DIR)))
-    print(f"📁 Dossier du modèle : {model_dir}")
-    try:
-        with open(model_dir / "model.pkl", 'rb') as f:
-            model = pickle.load(f)
-
+        with model_path.open("rb") as model_file:
+            model = pickle.load(model_file)
         metadata_path = model_dir / "metadata.json"
-        metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
-        metadata.setdefault("model_name", "Best_Fraud_LightGBM")
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
+        metadata.setdefault("model_name", "Machine_Failure_Detection")
         metadata.setdefault("version", "1.0.0")
-
         decision_threshold = resolve_threshold(metadata)
+        if not hasattr(model, "predict_proba"):
+            raise TypeError("Champion model must implement predict_proba")
         model_metadata = {
             "name": metadata["model_name"],
-            "uri": str(model_dir / "model.pkl"),
+            "uri": metadata.get("model_uri", "MLflow Registry alias: champion"),
             "loaded_at": datetime.now().isoformat(),
-            "source": "local_registry",
+            "source": "mlflow_registry_export",
             "threshold": decision_threshold,
             "metadata": metadata,
         }
         MODEL_LOADED_STATUS.set(1)
         DECISION_THRESHOLD.set(decision_threshold)
-        MODEL_VERSION.labels(version=str(metadata["version"]), name=metadata["model_name"],
-                             source="local_registry").set(1)
-        print(f"✅ Modèle chargé : {metadata['model_name']} v{metadata['version']} "
-              f"(seuil de décision {decision_threshold:.3f})")
-    except Exception as e:
+        MODEL_VERSION.labels(
+            version=str(metadata["version"]),
+            name=metadata["model_name"],
+            source="mlflow_registry_export",
+        ).set(1)
+        logger.info("Champion %s v%s loaded at threshold %.3f",
+                    metadata["model_name"], metadata["version"], decision_threshold)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        EOFError,
+        ImportError,
+        ModuleNotFoundError,
+        pickle.UnpicklingError,
+    ):
         model = None
         MODEL_LOADED_STATUS.set(0)
-        print(f"❌ Modèle non chargé : {e} — /health renverra 503.")
+        logger.exception("Champion export could not be loaded; readiness remains degraded")
 
-    # Restauration optionnelle de la dernière dérive connue (si le dossier existe)
     state_dir = Path(os.getenv("DRIFT_STATE_DIR", str(DEFAULT_DRIFT_STATE_DIR)))
     result_path = state_dir / "drift_result.txt"
     summary_path = state_dir / "drift_summary.json"
     if result_path.exists() and summary_path.exists():
         try:
-            summary = json.loads(summary_path.read_text())
-            _apply_drift(drift_detected=result_path.read_text().strip() == "true",
-                         drift_score=summary.get("drift_score", 0.0),
-                         drifted_features_count=summary.get("drifted_features", 0),
-                         last_check=datetime.fromtimestamp(result_path.stat().st_mtime).isoformat())
-            print("✅ État de dérive restauré depuis", state_dir)
-        except Exception as e:
-            print(f"⚠️ État de dérive non restauré : {e}")
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            _apply_drift(
+                result_path.read_text(encoding="utf-8").strip().lower() == "true",
+                float(summary.get("drift_score", 0.0)),
+                int(summary.get("drifted_features", 0)),
+                datetime.fromtimestamp(result_path.stat().st_mtime).isoformat(),
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            logger.exception("Saved drift state could not be restored")
 
-
-# ============================================================================
-# Utilitaires de prédiction et de métriques
-# ============================================================================
 
 def _predict(df_input: pd.DataFrame):
-    """Retourne (prédictions 0/1, probabilités de fraude ou None)."""
     X = preprocessor.preprocess_inference(df_input)
-    if hasattr(model, "predict_proba"):
-        proba = np.asarray(model.predict_proba(X))[:, 1]
-        return (proba >= decision_threshold).astype(int), proba
-    return np.asarray(model.predict(X)).astype(int), None
+    probabilities = np.asarray(model.predict_proba(X))[:, 1]
+    return (probabilities >= decision_threshold).astype(int), probabilities
 
 
 def _record_predictions(predictions: np.ndarray):
-    fraud = int(predictions.sum())
-    PREDICTIONS_TOTAL.labels(result='fraud').inc(fraud)
-    PREDICTIONS_TOTAL.labels(result='legitimate').inc(len(predictions) - fraud)
-    recent_predictions.extend(int(p) for p in predictions)
+    failures = int(predictions.sum())
+    PREDICTIONS_TOTAL.labels(result="failure").inc(failures)
+    PREDICTIONS_TOTAL.labels(result="normal").inc(len(predictions) - failures)
+    recent_predictions.extend(int(prediction) for prediction in predictions)
     if recent_predictions:
-        FRAUD_RATE.set(sum(recent_predictions) / len(recent_predictions))
+        FAILURE_RATE.set(sum(recent_predictions) / len(recent_predictions))
 
 
 def _sample_value(metric, suffix="", **labels) -> float:
-    """Lit une valeur via l'API publique collect() (sans attribut privé _value)."""
     for family in metric.collect():
         for sample in family.samples:
-            if sample.name.endswith(suffix) and all(sample.labels.get(k) == v for k, v in labels.items()):
+            if sample.name.endswith(suffix) and all(
+                sample.labels.get(key) == value for key, value in labels.items()
+            ):
                 return float(sample.value)
     return 0.0
 
 
 def _counter_sum(counter) -> float:
-    return sum(s.value for family in counter.collect() for s in family.samples if s.name.endswith("_total"))
+    return sum(
+        sample.value
+        for family in counter.collect()
+        for sample in family.samples
+        if sample.name.endswith("_total")
+    )
 
 
 def histogram_quantile(q: float, histogram) -> float:
-    """Estime un quantile depuis les buckets cumulés, comme histogram_quantile() en PromQL.
-
-    Interpolation linéaire dans le bucket qui contient le rang q * total ; si le
-    rang tombe dans le bucket +Inf, on renvoie la plus grande borne finie.
-    """
     buckets = sorted(
-        (float(s.labels["le"]), s.value)
-        for family in histogram.collect() for s in family.samples if s.name.endswith("_bucket")
+        (float(sample.labels["le"]), sample.value)
+        for family in histogram.collect()
+        for sample in family.samples
+        if sample.name.endswith("_bucket")
     )
     if not buckets or buckets[-1][1] == 0:
         return 0.0
@@ -353,49 +274,48 @@ def histogram_quantile(q: float, histogram) -> float:
     return lower_bound
 
 
-def _apply_drift(drift_detected: bool, drift_score: float, drifted_features_count: int, last_check: str):
-    drift_state.update(drift_detected=drift_detected, drift_score=drift_score,
-                       drifted_features_count=drifted_features_count, last_check=last_check,
-                       status="drift" if drift_detected else "stable")
+def _apply_drift(
+    drift_detected: bool,
+    drift_score: float,
+    drifted_features_count: int,
+    last_check: str,
+):
+    drift_state.update(
+        drift_detected=drift_detected,
+        drift_score=drift_score,
+        drifted_features_count=drifted_features_count,
+        last_check=last_check,
+        status="drift" if drift_detected else "stable",
+    )
     DRIFT_SCORE.set(drift_score)
     DRIFT_DETECTED_METRIC.set(1 if drift_detected else 0)
     DRIFT_FEATURES_COUNT.set(drifted_features_count)
 
 
-# ============================================================================
-# Endpoints
-# ============================================================================
-
 @app.get("/")
 def read_root():
-    return {"message": "Welcome to the Fraud Detection API. Use /docs for API documentation."}
+    return {"message": "Industrial Predictive Maintenance API. Use /docs for API documentation."}
 
 
 @app.get("/live")
 def liveness():
-    """Sonde de vie : le processus répond, même si le modèle n'est pas chargé."""
     return {"status": "alive"}
 
 
 @app.get("/health")
 def health_check():
-    """Sonde de disponibilité : 503 tant que le service ne peut pas prédire."""
     ready = model is not None and preprocessor is not None
-    body = {"status": "ok" if ready else "degraded",
-            "model_loaded": model is not None,
-            "preprocessor_loaded": preprocessor is not None}
+    body = {
+        "status": "ok" if ready else "degraded",
+        "model_loaded": model is not None,
+        "preprocessor_loaded": preprocessor is not None,
+    }
     return JSONResponse(status_code=200 if ready else 503, content=body)
 
 
 @app.get("/features")
 def get_features():
-    if preprocessor is None:
-        raise HTTPException(status_code=503, detail="Processeurs non chargés")
-    return {
-        "numerical": preprocessor.feature_names.get('numerical_features', []),
-        "categorical": preprocessor.feature_names.get('categorical_features', []),
-        "all_expected": preprocessor.feature_names.get('all_features', []),
-    }
+    return {"features": list(PreprocessingMaintenance.FEATURES)}
 
 
 @app.get("/model-info")
@@ -403,80 +323,69 @@ def get_model_info():
     return model_metadata
 
 
-class TransactionInput(BaseModel):
-    trans_date_trans_time: str = "2025-01-01 12:00:00"
-    amt: float = 100.0
-    lat: float = 40.7128
-    long: float = -74.0060
-    merch_lat: float = 40.7200
-    merch_long: float = -74.0100
-    category: str = "grocery_pos"
-    gender: str = "M"
-    state: str = "NY"
-    job: str = "Developer"
-    dob: str = "1990-01-01"
-
-
 @app.post("/predict")
-async def predict(request: Union[TransactionInput, List[TransactionInput]]):
+async def predict(request: Union[MachineInput, List[MachineInput]]):
     if model is None or preprocessor is None:
-        raise HTTPException(status_code=503, detail="Model or preprocessor not available")
+        raise HTTPException(status_code=503, detail="Champion model is not available")
 
-    start_time = time.time()
+    items = request if isinstance(request, list) else [request]
+    started = time.time()
     try:
-        items = request if isinstance(request, list) else [request]
-        df_input = pd.DataFrame([item.model_dump() for item in items])
-        predictions, proba = _predict(df_input)
-    except Exception as e:
+        frame = pd.DataFrame([item.model_dump(by_alias=True) for item in items])
+        predictions, probabilities = _predict(frame)
+    except (ValueError, KeyError, TypeError) as exc:
         PREDICTION_ERRORS.inc()
-        HTTP_REQUESTS_TOTAL.labels(method='POST', endpoint='/predict', status='500').inc()
-        raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
+        logger.exception("Invalid sensor prediction request")
+        raise HTTPException(status_code=422, detail=f"Invalid sensor readings: {exc}") from exc
+    except Exception as exc:
+        PREDICTION_ERRORS.inc()
+        logger.exception("Machine-failure prediction failed")
+        raise HTTPException(status_code=500, detail="Prediction failed") from exc
 
-    duration = time.time() - start_time
+    duration = time.time() - started
     _record_predictions(predictions)
     PREDICTION_LATENCY.observe(duration)
-    HTTP_REQUEST_LATENCY.labels(endpoint='/predict').observe(duration)
-    HTTP_REQUESTS_TOTAL.labels(method='POST', endpoint='/predict', status='200').inc()
-
-    return {
-        "predictions": predictions.tolist(),
-        "probabilities": None if proba is None else [round(float(p), 6) for p in proba],
-        "threshold": decision_threshold,
-        "count": len(predictions),
-    }
+    HTTP_REQUEST_LATENCY.labels(endpoint="/predict").observe(duration)
+    HTTP_REQUESTS_TOTAL.labels(method="POST", endpoint="/predict", status="200").inc()
+    results = [
+        {
+            "predicted_failure": int(prediction),
+            "failure_probability": round(float(probability), 6),
+            "risk_status": "high" if prediction else "normal",
+        }
+        for prediction, probability in zip(predictions, probabilities)
+    ]
+    return {"results": results, "threshold": decision_threshold, "count": len(results)}
 
 
 @app.post("/predictCSV")
 async def predict_csv(file: UploadFile = File(...)):
     if model is None or preprocessor is None:
-        raise HTTPException(status_code=503, detail="Model or preprocessor not available")
-    if not file.filename.endswith('.csv'):
+        raise HTTPException(status_code=503, detail="Champion model is not available")
+    if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a CSV")
-
-    start_time = time.time()
+    started = time.time()
     try:
-        df_input = pd.read_csv(io.BytesIO(await file.read()))
-        predictions, proba = _predict(df_input)
-    except Exception as e:
+        frame = pd.read_csv(io.BytesIO(await file.read()))
+        predictions, probabilities = _predict(frame)
+    except (ValueError, KeyError, TypeError) as exc:
         PREDICTION_ERRORS.inc()
-        HTTP_REQUESTS_TOTAL.labels(method='POST', endpoint='/predictCSV', status='500').inc()
-        raise HTTPException(status_code=500, detail=f"Processing error: {e}")
+        raise HTTPException(status_code=422, detail=f"Invalid sensor CSV: {exc}") from exc
+    except Exception as exc:
+        PREDICTION_ERRORS.inc()
+        logger.exception("Sensor CSV prediction failed")
+        raise HTTPException(status_code=500, detail="CSV prediction failed") from exc
 
-    # La latence d'un batch n'alimente pas fraud_prediction_latency_seconds :
-    # un gros CSV fausserait le p99 et déclencherait l'alerte HighLatency.
-    duration = time.time() - start_time
     _record_predictions(predictions)
-    HTTP_REQUEST_LATENCY.labels(endpoint='/predictCSV').observe(duration)
-    HTTP_REQUESTS_TOTAL.labels(method='POST', endpoint='/predictCSV', status='200').inc()
+    HTTP_REQUEST_LATENCY.labels(endpoint="/predictCSV").observe(time.time() - started)
+    HTTP_REQUESTS_TOTAL.labels(method="POST", endpoint="/predictCSV", status="200").inc()
     BATCH_TOTAL.inc()
-
-    df_result = df_input.copy()
-    df_result['predict'] = predictions
-    if proba is not None:
-        df_result['fraud_probability'] = np.round(proba, 6)
+    result = frame.copy()
+    result["predicted_failure"] = predictions
+    result["failure_probability"] = np.round(probabilities, 6)
+    result["risk_status"] = np.where(predictions == 1, "high", "normal")
     output = io.StringIO()
-    df_result.to_csv(output, index=False)
-
+    result.to_csv(output, index=False)
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
@@ -487,70 +396,54 @@ async def predict_csv(file: UploadFile = File(...)):
 @app.get("/model-metadata")
 def get_model_metadata():
     if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-    meta = model_metadata.get("metadata", {})
+        raise HTTPException(status_code=503, detail="Champion model is not available")
+    metadata = model_metadata.get("metadata", {})
     return {
-        "model_name": model_metadata.get("name", "Best_Fraud_LightGBM"),
-        "version": str(meta.get('version', '1.0.0')),
-        "source": model_metadata.get("source", "local_registry"),
+        "model_name": model_metadata.get("name", "Machine_Failure_Detection"),
+        "version": str(metadata.get("version", "1.0.0")),
+        "source": model_metadata.get("source", "mlflow_registry_export"),
         "loaded_at": model_metadata.get("loaded_at", ""),
-        "mlflow_run_id": meta.get("run_id", "N/A"),
-        "stage": "production",
-        "algorithm": meta.get("algorithm", "LightGBM"),
+        "mlflow_run_id": metadata.get("run_id", "N/A"),
+        "algorithm": metadata.get("algorithm", "unknown"),
         "threshold": decision_threshold,
-        "features_count": len(preprocessor.feature_names.get('all_features', [])) if preprocessor else 0,
+        "features": list(PreprocessingMaintenance.FEATURES),
     }
 
 
 @app.get("/drift-status")
 def get_drift_status():
     return {
-        "drift_detected": drift_state["drift_detected"],
-        "status": drift_state["status"],
-        "last_check": drift_state["last_check"],
+        **{key: value for key, value in drift_state.items() if key != "report_html"},
         "report_available": drift_state["report_html"] is not None,
-        "drift_score": drift_state["drift_score"],
-        "drifted_features_count": drift_state["drifted_features_count"],
-        "message": ("Aucune analyse disponible — lancez le pipeline Jenkins"
-                    if drift_state["status"] == "no_data" else None),
     }
 
 
 @app.get("/drift-report", response_class=HTMLResponse)
 def get_drift_report():
     if drift_state["report_html"] is None:
-        return HTMLResponse(content="""
-            <div style="font-family:sans-serif;padding:40px;text-align:center;color:#666;">
-                <h2>Aucun rapport disponible</h2>
-                <p>Lancez le pipeline Jenkins pour générer un rapport de drift Evidently.</p>
-            </div>
-        """)
+        return HTMLResponse(
+            content="<h2>No drift report available</h2><p>Run the Jenkins ML pipeline.</p>"
+        )
     return HTMLResponse(content=drift_state["report_html"])
-
-
-class DriftMetricsUpdate(BaseModel):
-    drift_detected: bool
-    drift_score: float
-    drifted_features_count: int
 
 
 @app.post("/update-drift-metrics", dependencies=[Depends(require_admin_token)])
 def update_drift_metrics(payload: DriftMetricsUpdate):
-    """Reçoit le résultat de jenkins/drift_detection.py (via jenkins/publish_drift.py)."""
-    _apply_drift(payload.drift_detected, payload.drift_score, payload.drifted_features_count,
-                 datetime.now().isoformat())
+    _apply_drift(
+        payload.drift_detected,
+        payload.drift_score,
+        payload.drifted_features_count,
+        datetime.now().isoformat(),
+    )
     return {"status": "ok", **payload.model_dump()}
 
 
 @app.post("/upload-drift-report", dependencies=[Depends(require_admin_token)])
 async def upload_drift_report(file: UploadFile = File(...)):
-    """Reçoit le rapport HTML Evidently et le garde en mémoire."""
-    if not file.filename.endswith('.html'):
+    if not file.filename or not file.filename.lower().endswith(".html"):
         raise HTTPException(status_code=400, detail="File must be an HTML file")
-    contents = await file.read()
-    drift_state["report_html"] = contents.decode("utf-8")
-    print(f"✅ Rapport de dérive reçu : {len(contents)} octets")
-    return {"status": "ok", "message": "Rapport Evidently reçu et stocké"}
+    drift_state["report_html"] = (await file.read()).decode("utf-8")
+    return {"status": "ok", "message": "Evidently report received"}
 
 
 @app.get("/metrics-summary")
@@ -558,28 +451,35 @@ def get_metrics_summary():
     prom_url = os.getenv("PROMETHEUS_URL", DEFAULT_PROMETHEUS_URL)
 
     def prom_query(query, all_results=False):
-        if not prom_url:
-            return [] if all_results else 0
         try:
-            r = requests.get(f"{prom_url}/api/v1/query", params={"query": query}, timeout=3)
-            results = r.json().get("data", {}).get("result", [])
-        except Exception:
+            response = requests.get(
+                f"{prom_url}/api/v1/query", params={"query": query}, timeout=3
+            )
+            response.raise_for_status()
+            results = response.json().get("data", {}).get("result", [])
+        except (requests.RequestException, ValueError):
+            logger.warning("Prometheus query failed: %s", query, exc_info=True)
             return [] if all_results else 0
-        if all_results:
-            return results
-        return float(results[0]["value"][1]) if results else 0
+        return results if all_results else (
+            float(results[0]["value"][1]) if results else 0
+        )
 
-    ns = 'namespace="fraud-detection"'
-    lat_count = _sample_value(PREDICTION_LATENCY, "_count")
-    lat_avg = _sample_value(PREDICTION_LATENCY, "_sum") / lat_count if lat_count else 0.0
-    cpu = prom_query(f'sum(rate(container_cpu_usage_seconds_total{{{ns}}}[5m])) by (pod)', all_results=True)
-    mem = prom_query(f'sum(container_memory_working_set_bytes{{{ns}}}) by (pod)', all_results=True)
-
+    namespace = 'namespace="predictive-maintenance"'
+    latency_count = _sample_value(PREDICTION_LATENCY, "_count")
+    latency_sum = _sample_value(PREDICTION_LATENCY, "_sum")
+    cpu = prom_query(
+        f"sum(rate(container_cpu_usage_seconds_total{{{namespace}}}[5m])) by (pod)",
+        all_results=True,
+    )
+    memory = prom_query(
+        f"sum(container_memory_working_set_bytes{{{namespace}}}) by (pod)",
+        all_results=True,
+    )
     return {
-        "fraud_rate": _sample_value(FRAUD_RATE),
-        "predictions_fraud": _sample_value(PREDICTIONS_TOTAL, "_total", result="fraud"),
-        "predictions_legit": _sample_value(PREDICTIONS_TOTAL, "_total", result="legitimate"),
-        "prediction_latency_avg": lat_avg,
+        "failure_rate": _sample_value(FAILURE_RATE),
+        "predictions_failure": _sample_value(PREDICTIONS_TOTAL, "_total", result="failure"),
+        "predictions_normal": _sample_value(PREDICTIONS_TOTAL, "_total", result="normal"),
+        "prediction_latency_avg": latency_sum / latency_count if latency_count else 0.0,
         "prediction_latency_p50": histogram_quantile(0.50, PREDICTION_LATENCY),
         "prediction_latency_p95": histogram_quantile(0.95, PREDICTION_LATENCY),
         "prediction_latency_p99": histogram_quantile(0.99, PREDICTION_LATENCY),
@@ -590,10 +490,22 @@ def get_metrics_summary():
         "drift_detected": _sample_value(DRIFT_DETECTED_METRIC),
         "drift_features_count": _sample_value(DRIFT_FEATURES_COUNT),
         "http_requests_total": _counter_sum(HTTP_REQUESTS_TOTAL),
-        "k8s_running_pods": int(prom_query(f'sum(kube_pod_status_phase{{{ns}, phase="Running"}} == 1) or vector(0)')),
-        "k8s_pending_pods": int(prom_query(f'sum(kube_pod_status_phase{{{ns}, phase="Pending"}} == 1) or vector(0)')),
-        "k8s_failed_pods": int(prom_query(f'sum(kube_pod_status_phase{{{ns}, phase="Failed"}} == 1) or vector(0)')),
-        "k8s_restart_pods": int(prom_query(f'sum(kube_pod_container_status_restarts_total{{{ns}}})')),
-        "k8s_cpu_by_pod": {r["metric"].get("pod", "?"): float(r["value"][1]) for r in cpu},
-        "k8s_mem_by_pod": {r["metric"].get("pod", "?"): float(r["value"][1]) for r in mem},
+        "k8s_running_pods": int(
+            prom_query(f'sum(kube_pod_status_phase{{{namespace}, phase="Running"}} == 1) or vector(0)')
+        ),
+        "k8s_pending_pods": int(
+            prom_query(f'sum(kube_pod_status_phase{{{namespace}, phase="Pending"}} == 1) or vector(0)')
+        ),
+        "k8s_failed_pods": int(
+            prom_query(f'sum(kube_pod_status_phase{{{namespace}, phase="Failed"}} == 1) or vector(0)')
+        ),
+        "k8s_restart_pods": int(
+            prom_query(f"sum(kube_pod_container_status_restarts_total{{{namespace}}})")
+        ),
+        "k8s_cpu_by_pod": {
+            result["metric"].get("pod", "?"): float(result["value"][1]) for result in cpu
+        },
+        "k8s_mem_by_pod": {
+            result["metric"].get("pod", "?"): float(result["value"][1]) for result in memory
+        },
     }

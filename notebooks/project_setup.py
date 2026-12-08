@@ -62,18 +62,18 @@ def git_commit():
 
 
 def dvc_versions():
-    """Hash md5 des répertoires suivis par DVC (data.dvc, artifacts.dvc).
+    """Hash md5 des fichiers et répertoires suivis par DVC.
 
     Enregistrer ces hash dans MLflow permet de savoir avec quelle version
     exacte des données un modèle a été entraîné.
     """
     versions = {}
-    for dvc_file in sorted(ROOT.glob('*.dvc')):
-        if not dvc_file.is_file():   # le glob inclut aussi le dossier caché .dvc/
+    for dvc_file in sorted(ROOT.rglob('*.dvc')):
+        if not dvc_file.is_file():
             continue
         match = re.search(r'md5:\s*([0-9a-f]+)', dvc_file.read_text())
         if match:
-            versions[f'dvc_{dvc_file.stem}_md5'] = match.group(1)
+            versions[f'dvc_{dvc_file.stem.replace(".", "_")}_md5'] = match.group(1)
     return versions
 
 
@@ -89,7 +89,7 @@ def setup_mlflow(experiment_name=None):
       MLFLOW_TRACKING_URI       ex. https://dagshub.com/<owner>/<repo>.mlflow
       MLFLOW_TRACKING_USERNAME  utilisateur DagsHub
       MLFLOW_TRACKING_PASSWORD  token DagsHub
-      MLFLOW_EXPERIMENT_NAME    défaut : fraud_detection
+      MLFLOW_EXPERIMENT_NAME    défaut : machine_failure_detection
 
     Sans MLFLOW_TRACKING_URI, le suivi est local : ROOT/mlflow.db (métadonnées,
     Model Registry compris) et ROOT/mlruns/ (artefacts).
@@ -103,7 +103,7 @@ def setup_mlflow(experiment_name=None):
         uri = f"sqlite:///{(ROOT / 'mlflow.db').as_posix()}"
     mlflow.set_tracking_uri(uri)
 
-    name = experiment_name or os.getenv('MLFLOW_EXPERIMENT_NAME', 'fraud_detection')
+    name = experiment_name or os.getenv('MLFLOW_EXPERIMENT_NAME', 'machine_failure_detection')
     if mlflow.get_experiment_by_name(name) is None:
         kwargs = {'artifact_location': (ROOT / 'mlruns').as_uri()} if is_local else {}
         mlflow.create_experiment(name, **kwargs)

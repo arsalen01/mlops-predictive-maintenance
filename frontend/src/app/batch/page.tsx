@@ -18,10 +18,10 @@ export default function BatchPage() {
             color: 'var(--accent-blue)',
             flexShrink: 0,
           }}>⊞</span>
-          Batch Analysis
+          Batch Sensor Analysis
         </h1>
         <p className="section-subtitle">
-          Upload a CSV file containing multiple transactions for bulk analysis.
+          Upload sensor readings with the AI4I feature columns for batch failure-risk scoring.
         </p>
       </div>
 

@@ -4,7 +4,7 @@
 //
 //  Credentials Jenkins attendus :
 //    dagshub-token           (Secret text) : DVC + MLflow sur DagsHub
-//    fraud-api-admin-token   (Secret text, optionnel) : voir API_ADMIN_TOKEN ci-dessous
+//    maintenance-api-admin-token (Secret text, optionnel) : API_ADMIN_TOKEN
 // =====================================================================
 pipeline {
     agent any
@@ -23,11 +23,11 @@ pipeline {
         PUSHGATEWAY_URL          = 'http://192.168.49.2:30091'
         ARTIFACTS_DEST           = '/shared-artifacts'
 
-        // --- Quality gate du test de scénario : nombre minimal de fraudes détectées sur 11 ---
+        // --- Quality gate : nombre minimal de défaillances détectées sur 11 ---
         MIN_DETECTED             = '9'
 
-        // Si l'API est protégée (secret fraud-api-secrets côté Kubernetes), décommenter :
-        // API_ADMIN_TOKEN       = credentials('fraud-api-admin-token')
+        // Si l'API est protégée, configurer le secret maintenance-api-secrets :
+        // API_ADMIN_TOKEN       = credentials('maintenance-api-admin-token')
     }
 
     stages {
@@ -43,11 +43,10 @@ pipeline {
         stage('Setup Environment') {
             steps {
                 sh '''
-                    . /opt/venv-fraud/bin/activate
+                    . /opt/venv-maintenance/bin/activate
                     dvc remote modify origin --local user "${DAGSHUB_USER}"
                     dvc remote modify origin --local password "${DAGSHUB_TOKEN}"
-                    dvc pull data/raws/fraud_600k.csv artifacts/preprocessing/ --jobs 1
-                    dvc pull data/raws/new_data.csv --jobs 1 || echo "Pas de new_data.csv dans le remote"
+                    dvc pull data/raws/maintenance_ref.csv data/raws/new_data.csv --jobs 1
                 '''
             }
         }
@@ -55,24 +54,30 @@ pipeline {
         stage('Data Validation') {
             steps {
                 // Bloquant : des données corrompues n'atteignent jamais l'entraînement
-                sh '. /opt/venv-fraud/bin/activate && python3 jenkins/validate_data.py'
+                sh '. /opt/venv-deepchecks/bin/activate && python3 jenkins/validate_data.py'
             }
         }
 
         stage('Data Drift Detection') {
             steps {
                 script {
-                    sh '. /opt/venv-fraud/bin/activate && python3 jenkins/drift_detection.py'
+                    sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/drift_detection.py'
                     env.DRIFT_DETECTED = readFile('artifacts/jenkins/drift_result.txt').trim()
                     echo "DRIFT_DETECTED = '${env.DRIFT_DETECTED}'"
                 }
             }
         }
 
+        stage('Publish Drift to Backend') {
+            steps {
+                sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/publish_drift.py'
+            }
+        }
+
         stage('Continuous Training') {
             when { expression { env.DRIFT_DETECTED == 'true' } }
             steps {
-                sh '. /opt/venv-fraud/bin/activate && python3 jenkins/train_model.py'
+                sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/train_model.py'
             }
         }
 
@@ -80,7 +85,7 @@ pipeline {
             when { expression { env.DRIFT_DETECTED == 'true' } }
             steps {
                 script {
-                    sh '. /opt/venv-fraud/bin/activate && python3 jenkins/register_best_model.py'
+                    sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/register_best_model.py'
                     env.MODEL_PROMOTED = readFile('artifacts/jenkins/promotion.txt').trim()
                     echo "MODEL_PROMOTED = '${env.MODEL_PROMOTED}' (détail : promotion.json)"
                 }
@@ -90,21 +95,15 @@ pipeline {
         stage('Scenario Test') {
             when { expression { env.DRIFT_DETECTED == 'true' } }
             steps {
-                // Échoue si moins de MIN_DETECTED fraudes sur 11 sont détectées
-                sh '. /opt/venv-fraud/bin/activate && python3 test/test_fraud_scenario.py'
-            }
-        }
-
-        stage('Publish Drift to Backend') {
-            steps {
-                sh '. /opt/venv-fraud/bin/activate && python3 jenkins/publish_drift.py'
+                // Échoue si le candidat ne détecte pas au moins 9 des 11 cas retenus.
+                sh '. /opt/venv-maintenance/bin/activate && python3 test/test_maintenance_scenario.py'
             }
         }
 
         stage('Trigger Deploy Pipeline') {
             when { expression { env.DRIFT_DETECTED == 'true' && env.MODEL_PROMOTED == 'true' } }
             steps {
-                build job: 'fraud-deploy-pipeline', wait: true
+                build job: 'predictive-maintenance-deploy-pipeline', wait: true
             }
         }
     }
@@ -124,7 +123,7 @@ pipeline {
             '''
         }
         success {
-            sh '. /opt/venv-fraud/bin/activate && python3 jenkins/push_metrics.py 1'
+            sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/push_metrics.py 1'
             script {
                 if (env.DRIFT_DETECTED != 'true') {
                     echo 'Pas de drift : le modèle en production est conservé.'
@@ -136,7 +135,7 @@ pipeline {
             }
         }
         failure {
-            sh '. /opt/venv-fraud/bin/activate && python3 jenkins/push_metrics.py 0'
+            sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/push_metrics.py 0'
             echo 'Pipeline ML en échec (validation, entraînement ou test de scénario).'
         }
     }

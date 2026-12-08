@@ -1,0 +1,72 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: predictive-maintenance-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: predictive-maintenance.rules
+      interval: 30s
+      rules:
+        - alert: HighFailureRate
+          expr: |
+            (
+              sum(increase(maintenance_predictions_total{result="failure"}[10m]))
+              / sum(increase(maintenance_predictions_total[10m]))
+            ) > 0.3
+            and sum(increase(maintenance_predictions_total[10m])) >= 20
+          for: 2m
+          labels:
+            severity: critical
+            namespace: predictive-maintenance
+          annotations:
+            summary: "Machine failure prediction rate is unusually high"
+            description: "Failure predictions exceed 30% over 10 minutes with at least 20 predictions."
+
+        - alert: DriftDetected
+          expr: maintenance_drift_detected == 1
+          for: 0m
+          labels:
+            severity: warning
+            namespace: predictive-maintenance
+          annotations:
+            summary: "Sensor data drift detected"
+            description: "Evidently detected sensor drift above the configured 30% threshold."
+
+        - alert: HighLatency
+          expr: |
+            histogram_quantile(0.99,
+              rate(maintenance_prediction_latency_seconds_bucket[5m])
+            ) > 2
+          for: 2m
+          labels:
+            severity: warning
+            namespace: predictive-maintenance
+          annotations:
+            summary: "Prediction API latency is too high"
+            description: "P99 machine-failure prediction latency exceeds 2 seconds."
+
+        - alert: PodCrash
+          expr: |
+            increase(kube_pod_container_status_restarts_total{
+              namespace="predictive-maintenance"
+            }[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+            namespace: predictive-maintenance
+          annotations:
+            summary: "Predictive maintenance pod restarted"
+            description: "Pod {{ $labels.pod }} in predictive-maintenance restarted unexpectedly."
+
+        - alert: MLPipelineFailed
+          expr: maintenance_jenkins_build_status == 0
+          for: 0m
+          labels:
+            severity: warning
+            namespace: predictive-maintenance
+          annotations:
+            summary: "Jenkins maintenance ML pipeline failed"
+            description: "The latest ML build failed data validation, training, or the scenario gate."

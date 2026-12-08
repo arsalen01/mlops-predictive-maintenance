@@ -22,7 +22,7 @@ export default function Navbar() {
           </svg>
         </div>
         <span className="navbar-logo-text">
-          Fraud<span>Guard</span>
+          Predictive<span>Maintenance</span>
         </span>
       </Link>
 

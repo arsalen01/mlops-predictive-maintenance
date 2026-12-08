@@ -18,10 +18,10 @@ export default function PredictPage() {
             color: 'var(--accent-cyan)',
             flexShrink: 0,
           }}>⬡</span>
-          Analyze Transaction
+          Assess Machine Failure Risk
         </h1>
         <p className="section-subtitle">
-          Enter transaction details below to check for fraud probability.
+          Enter the AI4I sensor readings to estimate the machine-failure probability.
         </p>
       </div>
 

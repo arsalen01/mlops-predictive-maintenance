@@ -1,6 +1,6 @@
 # ====================================================================
-# Docker Compose - Fraud Detection (API + frontend), lancement local
-# Prérequis : dvc pull artifacts/preprocessing/ artifacts/mlflow/Best_Fraud_LightGBM/
+# Docker Compose - Industrial Predictive Maintenance (API + frontend)
+# Fetch the champion from MLflow with `python jenkins/register_best_model.py --export-champion` first.
 # ====================================================================
 
 services:
@@ -9,17 +9,16 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: fraud_detection_api
+    container_name: maintenance_api
     ports:
       - "8000:8000"
     environment:
       - MODEL_REGISTRY_DIR=/app/model_registry
-      - PROCESSORS_DIR=/app/artifacts/preprocessing
       - PYTHONUNBUFFERED=1
-      # - FRAUD_THRESHOLD=0.5        # force le seuil (sinon : celui de metadata.json)
-      # - API_ADMIN_TOKEN=changeme   # protège les endpoints d'écriture Jenkins
+      - FAILURE_THRESHOLD=${FAILURE_THRESHOLD:-0.5}
+      - API_ADMIN_TOKEN=${API_ADMIN_TOKEN:-}
     networks:
-      - fraud-net
+      - maintenance-net
     restart: unless-stopped
     # /health renvoie 503 tant que le modèle n'est pas chargé : le frontend attend un état sain
     healthcheck:
@@ -37,11 +36,11 @@ services:
       args:
         # Figé dans le JavaScript au build : une variable d'environnement au runtime n'aurait aucun effet
         NEXT_PUBLIC_API_URL: http://localhost:8000
-    container_name: fraud_detection_frontend
+    container_name: maintenance_frontend
     ports:
       - "3000:3000"
     networks:
-      - fraud-net
+      - maintenance-net
     depends_on:
       api:
         condition: service_healthy
@@ -49,9 +48,9 @@ services:
 
 # Réseau pour la communication entre services
 networks:
-  fraud-net:
+  maintenance-net:
     driver: bridge
-    name: fraud_detection_network
+    name: predictive_maintenance_network
 
 # ====================================================================
 # Commandes utiles :

@@ -30,7 +30,7 @@ FROM python:3.12-slim
 
 # Metadata labels
 LABEL maintainer="Bassem Ben Hamed"
-LABEL description="API Backend pour la détection de fraude avec MLflow"
+LABEL description="Industrial predictive maintenance API with MLflow"
 LABEL version="1.0.0"
 
 # Installer uniquement les bibliothèques système nécessaires au runtime
@@ -52,20 +52,14 @@ COPY --from=builder /opt/venv /opt/venv
 # Copier le code source de l'application
 COPY --chown=appuser:appuser backend/src/ /app/backend/src/
 
-# ✅ Seulement preprocessing — nécessaire pour les prédictions
-COPY --chown=appuser:appuser artifacts/preprocessing/scaler.pkl /app/artifacts/preprocessing/
-COPY --chown=appuser:appuser artifacts/preprocessing/label_encoders.pkl /app/artifacts/preprocessing/
-COPY --chown=appuser:appuser artifacts/preprocessing/feature_names.pkl /app/artifacts/preprocessing/
-COPY --chown=appuser:appuser artifacts/preprocessing/smote_config.pkl /app/artifacts/preprocessing/
-# ✅ Seulement le meilleur modèle — pas tous les modèles
-COPY --chown=appuser:appuser artifacts/mlflow/Best_Fraud_LightGBM/1.0.0/ /app/model_registry/
+# Jenkins stages the promoted MLflow Registry champion before building the image.
+COPY --chown=appuser:appuser artifacts/mlflow/Machine_Failure_Detection/1.0.0/ /app/model_registry/
 
 # Configurer les variables d'environnement
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app/backend/src:/app" \
     PYTHONUNBUFFERED=1 \
-    MODEL_REGISTRY_DIR=/app/model_registry \
-    PROCESSORS_DIR=/app/artifacts/preprocessing
+    MODEL_REGISTRY_DIR=/app/model_registry
 
 # Exposer le port de l'API
 EXPOSE 8000

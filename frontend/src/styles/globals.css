@@ -12,9 +12,9 @@
   --text-2: #4a4740;
   --text-3: #8c897f;
   --text-4: #b5b2a8;
-  --fraud: #c0392b;
-  --fraud-bg: #fdf3f2;
-  --fraud-border: #f5c6c2;
+  --failure: #c0392b;
+  --failure-bg: #fdf3f2;
+  --failure-border: #f5c6c2;
   --safe: #1e7e4e;
   --safe-bg: #f1faf5;
   --safe-border: #b8e8cb;
@@ -274,12 +274,12 @@ html, body {
 }
 @keyframes result-appear { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
-.result-card.fraud { background: var(--fraud-bg); border: 1px solid var(--fraud-border); }
+.result-card.failure { background: var(--failure-bg); border: 1px solid var(--failure-border); }
 .result-card.safe  { background: var(--safe-bg);  border: 1px solid var(--safe-border); }
 
 .result-icon { font-size: 38px; margin-bottom: 12px; display: block; }
 .result-title { font-family: var(--font-sans); font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
-.result-title.fraud { color: var(--fraud); }
+.result-title.failure { color: var(--failure); }
 .result-title.safe  { color: var(--safe); }
 .result-message { font-size: 13px; margin-top: 8px; color: var(--text-3); }
 
@@ -289,7 +289,7 @@ html, body {
   padding: 3px 10px; border-radius: 20px;
   font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
 }
-.badge-fraud  { background: var(--fraud-bg); border: 1px solid var(--fraud-border); color: var(--fraud); }
+.badge-failure { background: var(--failure-bg); border: 1px solid var(--failure-border); color: var(--failure); }
 .badge-safe   { background: var(--safe-bg);  border: 1px solid var(--safe-border);  color: var(--safe); }
 .badge-live   { background: var(--safe-bg);  border: 1px solid var(--safe-border);  color: var(--safe); }
 .badge-blue   { background: #eef2ff; border: 1px solid #c7d4f8; color: #2d5be3; }
@@ -319,7 +319,7 @@ html, body {
 }
 .data-table tr:hover td { background: var(--bg-2); color: var(--text-1); }
 .data-table td.predict-cell { font-weight: 600; font-family: var(--font-sans); }
-.data-table td.fraud-cell { color: var(--fraud); }
+.data-table td.failure-cell { color: var(--failure); }
 .data-table td.safe-cell  { color: var(--safe); }
 
 /* ─── Status dot ─── */
@@ -350,7 +350,7 @@ html, body {
 .alert { padding: 13px 18px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; line-height: 1.5; }
 .alert-info    { background: var(--accent-bg); border: 1px solid #c7d5f8; color: var(--accent); }
 .alert-success { background: var(--safe-bg);   border: 1px solid var(--safe-border); color: var(--safe); }
-.alert-error   { background: var(--fraud-bg);  border: 1px solid var(--fraud-border); color: var(--fraud); }
+.alert-error   { background: var(--failure-bg);  border: 1px solid var(--failure-border); color: var(--failure); }
 
 /* ─── Live transaction cards ─── */
 .live-tx-card {
@@ -362,7 +362,7 @@ html, body {
 }
 @keyframes tx-slide-in { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: translateX(0); } }
 .live-tx-card:hover { box-shadow: var(--shadow-md); }
-.live-tx-card.fraud { border-color: var(--fraud-border); background: var(--fraud-bg); }
+.live-tx-card.failure { border-color: var(--failure-border); background: var(--failure-bg); }
 .live-tx-card.safe  { border-color: var(--safe-border); }
 
 .tx-avatar {

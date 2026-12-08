@@ -29,14 +29,16 @@ ARG TARGETARCH
 RUN curl -LO "https://dl.k8s.io/release/v1.32.2/bin/linux/${TARGETARCH:-amd64}/kubectl" && \
     chmod +x kubectl && mv kubectl /usr/local/bin/kubectl
 
-# Dépendances ML pré-installées : requirements.txt (racine) contient déjà dvc,
-# mlflow et prometheus-client ; Evidently est épinglé sur la série 0.7, dont
-# drift_detection.py utilise l'API (evidently.Report, evidently.presets).
+# Keep Deepchecks isolated: its pinned scikit-learn/Pydantic versions differ from
+# the model-training and FastAPI environment.
 COPY requirements.txt /tmp/requirements.txt
+COPY testing/requirements-deepchecks.txt /tmp/requirements-deepchecks.txt
 
-RUN python3.11 -m venv /opt/venv-fraud && \
-    /opt/venv-fraud/bin/pip install --upgrade pip && \
-    /opt/venv-fraud/bin/pip install -r /tmp/requirements.txt && \
-    /opt/venv-fraud/bin/pip install "evidently>=0.7,<0.8"
+RUN python3.11 -m venv /opt/venv-maintenance && \
+    /opt/venv-maintenance/bin/pip install --upgrade pip && \
+    /opt/venv-maintenance/bin/pip install -r /tmp/requirements.txt && \
+    python3.11 -m venv /opt/venv-deepchecks && \
+    /opt/venv-deepchecks/bin/pip install --upgrade pip && \
+    /opt/venv-deepchecks/bin/pip install -r /tmp/requirements-deepchecks.txt
 
 USER jenkins

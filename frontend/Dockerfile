@@ -39,7 +39,7 @@ FROM node:18-alpine AS runner
 
 # Metadata labels
 LABEL maintainer="Bassem Ben Hamed"
-LABEL description="Frontend Next.js pour la détection de fraude"
+LABEL description="Industrial predictive maintenance dashboard"
 LABEL version="1.0.0"
 
 WORKDIR /app

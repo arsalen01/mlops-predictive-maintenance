@@ -1,26 +1,26 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: fraud-backend
-  namespace: fraud-detection
+  name: maintenance-backend
+  namespace: predictive-maintenance
   labels:
-    app: fraud-backend
+    app: maintenance-backend
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: fraud-backend
+      app: maintenance-backend
   template:
     metadata:
       labels:
-        app: fraud-backend
+        app: maintenance-backend
     spec:
       containers:
-        - name: fraud-backend
+        - name: maintenance-backend
           # Tag de départ ; ensuite le pipeline de déploiement pose un tag immuable
           # <build>-<commit> avec « kubectl set image ».
-          image: <compte-dockerhub>/fraud-backend:latest
-          imagePullPolicy: Always
+          image: mlops-predictive-maintenance-api:latest
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
           envFrom:
@@ -28,12 +28,12 @@ spec:
                 name: backend-config
           env:
             # Optionnel : protège /update-drift-metrics et /upload-drift-report.
-            #   kubectl create secret generic fraud-api-secrets -n fraud-detection \
+            #   kubectl create secret generic maintenance-api-secrets -n predictive-maintenance \
             #     --from-literal=API_ADMIN_TOKEN="$(openssl rand -hex 32)"
             - name: API_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: fraud-api-secrets
+                  name: maintenance-api-secrets
                   key: API_ADMIN_TOKEN
                   optional: true
           # Vie : le processus répond-il ? (/live répond même sans modèle)

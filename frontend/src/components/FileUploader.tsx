@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, DragEvent } from 'react';
+import { useRef, useState, DragEvent } from 'react';
 import { predictBatch, BatchResponse } from '@/services/api';
 
 export default function FileUploader() {
@@ -8,39 +8,31 @@ export default function FileUploader() {
   const [dragover, setDragover] = useState(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BatchResponse | null>(null);
-  const [preview, setPreview] = useState<any[]>([]);
+  const [preview, setPreview] = useState<string[][]>([]);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const handleFile = (f: File) => {
-    if (!f.name.endsWith('.csv')) {
-      setError('Please upload a CSV file.');
+  const handleFile = (selected: File) => {
+    if (!selected.name.toLowerCase().endsWith('.csv')) {
+      setError('Please select a CSV file.');
       return;
     }
-    setFile(f);
+    setFile(selected);
     setError(null);
     setResult(null);
-
-    // Parse preview
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const text = e.target?.result as string;
-      const lines = text.trim().split('\n');
-      const headers = lines[0].split(',').map(h => h.trim().replace(/"/g, ''));
-      const rows = lines.slice(1, 6).map(line => {
-        const vals = line.split(',').map(v => v.trim().replace(/"/g, ''));
-        return Object.fromEntries(headers.map((h, i) => [h, vals[i] ?? '']));
-      });
-      setPreview(rows.length > 0 ? [{ __headers: headers }, ...rows] : []);
+    reader.onload = event => {
+      const text = String(event.target?.result ?? '');
+      setPreview(text.trim().split(/\r?\n/).slice(0, 6).map(line => line.split(',')));
     };
-    reader.readAsText(f);
+    reader.readAsText(selected);
   };
 
-  const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
     setDragover(false);
-    const f = e.dataTransfer.files[0];
-    if (f) handleFile(f);
+    const selected = event.dataTransfer.files[0];
+    if (selected) handleFile(selected);
   };
 
   const handleProcess = async () => {
@@ -48,79 +40,55 @@ export default function FileUploader() {
     setLoading(true);
     setError(null);
     try {
-      const res = await predictBatch(file);
-      setResult(res);
-    } catch (e: any) {
-      setError(e.message || 'Processing failed');
+      setResult(await predictBatch(file));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Batch scoring failed');
     } finally {
       setLoading(false);
     }
   };
 
-  const headers = preview[0]?.__headers as string[] | undefined;
-  const rows = preview.slice(1);
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24, maxWidth: 1000, margin: '0 auto' }}>
-      {/* Drop zone */}
       <div
         className={`drop-zone ${dragover ? 'dragover' : ''}`}
         onDrop={onDrop}
-        onDragOver={(e) => { e.preventDefault(); setDragover(true); }}
+        onDragOver={event => { event.preventDefault(); setDragover(true); }}
         onDragLeave={() => setDragover(false)}
         onClick={() => inputRef.current?.click()}
       >
-        <div className="drop-zone-icon">📤</div>
-        <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 6 }}>
-          Drag and drop file here
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-          Limit 200MB per file • CSV
-        </div>
+        <div className="drop-zone-icon">📡</div>
+        <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>Drop machine sensor CSV here</div>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>CSV with AI4I sensor feature columns</div>
         <input
           ref={inputRef}
           type="file"
           accept=".csv"
           style={{ display: 'none' }}
-          onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); }}
+          onChange={event => { const selected = event.target.files?.[0]; if (selected) handleFile(selected); }}
         />
       </div>
 
-      {/* File info */}
       {file && (
         <div className="alert alert-info" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <span>📄</span>
-          <span style={{ flex: 1 }}>
-            <strong>{file.name}</strong> — {(file.size / 1024).toFixed(1)} KB
-          </span>
-          <span style={{ color: 'var(--safe-green)', fontWeight: 700 }}>
-            ✓ File uploaded successfully. Click below to process.
-          </span>
-          <button
-            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 18 }}
-            onClick={() => { setFile(null); setPreview([]); setResult(null); }}
-          >×</button>
+          <span style={{ flex: 1 }}><strong>{file.name}</strong> — {(file.size / 1024).toFixed(1)} KB</span>
+          <button className="btn-secondary" onClick={() => { setFile(null); setPreview([]); setResult(null); }}>
+            Remove
+          </button>
         </div>
       )}
 
-      {/* Preview table */}
-      {headers && rows.length > 0 && (
+      {preview.length > 1 && (
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', fontSize: 12, color: 'var(--text-muted)', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-            Preview (first 5 rows)
+          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', fontWeight: 700 }}>
+            CSV preview (first five rows)
           </div>
           <div style={{ overflowX: 'auto' }}>
             <table className="data-table">
-              <thead>
-                <tr>
-                  {headers.map(h => <th key={h}>{h}</th>)}
-                </tr>
-              </thead>
+              <thead><tr>{preview[0].map((heading, index) => <th key={index}>{heading}</th>)}</tr></thead>
               <tbody>
-                {rows.map((row, i) => (
-                  <tr key={i}>
-                    {headers.map(h => <td key={h}>{row[h]}</td>)}
-                  </tr>
+                {preview.slice(1).map((row, rowIndex) => (
+                  <tr key={rowIndex}>{preview[0].map((_, columnIndex) => <td key={columnIndex}>{row[columnIndex]}</td>)}</tr>
                 ))}
               </tbody>
             </table>
@@ -128,88 +96,48 @@ export default function FileUploader() {
         </div>
       )}
 
-      {/* Process button */}
       {file && (
         <button className="btn-primary" onClick={handleProcess} disabled={loading} style={{ alignSelf: 'flex-start' }}>
           {loading ? <span className="spinner" /> : null}
-          {loading ? 'Processing...' : 'Process Batch'}
+          {loading ? 'Scoring readings...' : 'Score sensor batch'}
         </button>
       )}
+      {error && <div className="alert alert-error">⚠ {error}</div>}
 
-      {/* Error */}
-      {error && (
-        <div className="alert alert-error">⚠ {error}</div>
-      )}
-
-      {/* Results */}
       {result && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <div className="alert alert-success">✓ Processing Complete!</div>
-
-          {/* Stats */}
+          <div className="alert alert-success">✓ Batch scoring complete</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16 }}>
-            <div className="stat-block">
-              <div className="stat-value">{result.total}</div>
-              <div className="stat-label">Total Transactions</div>
+            <div className="stat-block"><div className="stat-value">{result.total}</div><div className="stat-label">Machines scored</div></div>
+            <div className="stat-block"><div className="stat-value" style={{ color: 'var(--failure)' }}>{result.failures_detected}</div><div className="stat-label">High-risk predictions</div></div>
+            <div className="stat-block"><div className="stat-value">{result.total ? ((result.failures_detected / result.total) * 100).toFixed(1) : '0.0'}%</div><div className="stat-label">Predicted failure rate</div></div>
+          </div>
+          <a href={result.csv_url} download="maintenance_predictions.csv" className="btn-secondary" style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
+            ⬇ Download scored sensor CSV
+          </a>
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', fontWeight: 700 }}>
+              Prediction results
             </div>
-            <div className="stat-block">
-              <div className="stat-value" style={{ color: 'var(--fraud-red)', WebkitTextFillColor: 'var(--fraud-red)' }}>
-                {result.frauds_detected}
-              </div>
-              <div className="stat-label">Frauds Detected</div>
-            </div>
-            <div className="stat-block">
-              <div className="stat-value">
-                {((result.frauds_detected / result.total) * 100).toFixed(1)}%
-              </div>
-              <div className="stat-label">Fraud Rate</div>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead><tr><th>Machine</th><th>Risk</th><th>Failure probability</th></tr></thead>
+                <tbody>
+                  {result.results.slice(0, 10).map(row => (
+                    <tr key={row.index}>
+                      <td>{row.index}</td>
+                      <td className={row.predicted_failure ? 'failure-cell' : 'safe-cell'}>
+                        <span className={`badge ${row.predicted_failure ? 'badge-failure' : 'badge-safe'}`}>
+                          {row.predicted_failure ? 'HIGH RISK' : 'NORMAL'}
+                        </span>
+                      </td>
+                      <td>{(row.failure_probability * 100).toFixed(1)}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
-
-          {/* Download */}
-          {result.csv_url && (
-            <a href={result.csv_url} download="fraud_results.csv" className="btn-secondary" style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
-              ⬇ Download Results CSV
-            </a>
-          )}
-
-          {/* Results table */}
-          {result.results && result.results.length > 0 && (
-            <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-              <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 14, fontFamily: 'var(--font-display)', fontWeight: 700 }}>Results Preview</span>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  Frauds Detected: <strong style={{ color: 'var(--fraud-red)' }}>{result.frauds_detected} / {result.total}</strong>
-                </span>
-              </div>
-              <div style={{ overflowX: 'auto' }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>Prediction</th>
-                      {result.results[0]?.probability !== undefined && <th>Probability</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.results.slice(0, 10).map((r) => (
-                      <tr key={r.index}>
-                        <td>{r.index}</td>
-                        <td className={`predict-cell ${r.is_fraud ? 'fraud-cell' : 'safe-cell'}`}>
-                          <span className={`badge ${r.is_fraud ? 'badge-fraud' : 'badge-safe'}`}>
-                            {r.is_fraud ? '⚠ FRAUD' : '✓ SAFE'}
-                          </span>
-                        </td>
-                        {r.probability !== undefined && (
-                          <td>{(r.probability * 100).toFixed(1)}%</td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>

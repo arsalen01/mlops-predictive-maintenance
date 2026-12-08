@@ -8,7 +8,7 @@ export default function HomePage() {
       href: '/live',
       icon: '◉',
       title: 'Live Monitor',
-      description: 'Stream real-time transactions and detect fraud as it happens with instant alerts.',
+      description: 'Monitor machine-failure predictions and sensor drift as the model serves requests.',
       tag: 'Real-Time',
       tagClass: 'badge-live',
       accent: 'var(--safe)',
@@ -17,8 +17,8 @@ export default function HomePage() {
     {
       href: '/predict',
       icon: '⬡',
-      title: 'Single Predict',
-      description: 'Enter transaction details manually and get an instant fraud probability score.',
+      title: 'Assess Machine',
+      description: 'Enter industrial sensor readings and get an instant failure probability.',
       tag: 'Analysis',
       tagClass: 'badge-blue',
       accent: 'var(--accent)',
@@ -28,7 +28,7 @@ export default function HomePage() {
       href: '/batch',
       icon: '⊞',
       title: 'Batch Analysis',
-      description: 'Upload a CSV file with multiple transactions and analyze them all at once.',
+      description: 'Upload a sensor CSV and score multiple machines in one batch.',
       tag: 'Bulk',
       tagClass: 'badge-bulk',
       accent: 'var(--text-2)',
@@ -49,7 +49,7 @@ export default function HomePage() {
           color: '#2d5be3', textTransform: 'uppercase', marginBottom: 24,
         }}>
           <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#2d5be3', display: 'inline-block' }} />
-          AI-Powered Fraud Detection
+          Industrial Predictive Maintenance
         </div>
 
         <h1 style={{
@@ -58,9 +58,9 @@ export default function HomePage() {
           fontWeight: 800, letterSpacing: '-2px', lineHeight: 1.08,
           color: 'var(--text-1)', marginBottom: 20, maxWidth: 680,
         }}>
-          <span style={{ color: '#1a1a1a' }}>Detect Fraud.</span><br />
+          <span style={{ color: '#1a1a1a' }}>Prevent Downtime.</span><br />
           <span style={{ color: '#2d5be3' }}>
-            Protect Revenue.
+            Protect Production.
           </span>
         </h1>
 
@@ -68,15 +68,15 @@ export default function HomePage() {
           fontSize: 15, color: 'var(--text-3)', maxWidth: 480,
           lineHeight: 1.7, marginBottom: 36,
         }}>
-          Machine learning model trained on millions of transactions to identify fraudulent activity with high precision.
+          Machine-learning risk scores from industrial sensor readings help teams identify machines that may need inspection.
         </p>
 
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <Link href="/live" className="btn-primary" style={{ textDecoration: 'none' }}>
-            Start Live Monitor
+            Open Operations Monitor
           </Link>
           <Link href="/predict" className="btn-secondary" style={{ textDecoration: 'none' }}>
-            Try Prediction
+            Assess a Machine
           </Link>
         </div>
       </div>

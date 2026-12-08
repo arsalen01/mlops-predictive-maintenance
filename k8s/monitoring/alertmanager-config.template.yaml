@@ -33,18 +33,18 @@ stringData:
             - alertname = "Watchdog"
           receiver: 'null'
 
-        # Only fraud-detection alerts → Slack
+        # Only predictive-maintenance alerts → Slack
         - matchers:
-            - namespace = "fraud-detection"
+            - namespace = "predictive-maintenance"
           receiver: 'slack-ml-alerts'
           continue: false
 
     inhibit_rules:
-      # If PodCrash active → suppress other fraud alerts
+      # If PodCrash active → suppress other maintenance alerts
       - source_matchers:
           - alertname = "PodCrash"
         target_matchers:
-          - alertname =~ "HighFraudRate|DriftDetected|HighLatency"
+          - alertname =~ "HighFailureRate|DriftDetected|HighLatency"
         equal: ['namespace']
 
     receivers:

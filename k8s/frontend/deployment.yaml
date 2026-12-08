@@ -1,26 +1,26 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: fraud-frontend
-  namespace: fraud-detection
+  name: maintenance-frontend
+  namespace: predictive-maintenance
   labels:
-    app: fraud-frontend
+    app: maintenance-frontend
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: fraud-frontend
+      app: maintenance-frontend
   template:
     metadata:
       labels:
-        app: fraud-frontend
+        app: maintenance-frontend
     spec:
       containers:
-        - name: fraud-frontend
+        - name: maintenance-frontend
           # NEXT_PUBLIC_API_URL est figé dans l'image au build (--build-arg du
           # pipeline de déploiement) : aucune variable d'environnement ne le change ici.
-          image: <compte-dockerhub>/fraud-frontend:latest
-          imagePullPolicy: Always
+          image: mlops-predictive-maintenance-frontend:latest
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
           livenessProbe:
