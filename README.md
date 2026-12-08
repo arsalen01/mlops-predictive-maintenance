@@ -88,7 +88,7 @@ requirements.txt      Python training/API dependencies
 ### Step 1: Exploratory Data Analysis (EDA)
 The reference dataset (`maintenance_ref.csv`) contains **10,000 rows** and **14 columns**, with `0` missing values and `0` duplicate rows. The target `Machine failure` is heavily imbalanced (`9,661` normal operations vs. `339` failures, `3.390%`). Failure density shifts strongly toward higher `Torque [Nm]` values.
 
-![Dataset Loading](docs/screenshots/1.png)
+![Dataset Overview](docs/screenshots/1.png)
 ![Schema Validation](docs/screenshots/2.png)
 ![Summary Statistics](docs/screenshots/3.png)
 ![Failure Distributions](docs/screenshots/4.png)
@@ -98,6 +98,7 @@ The reference dataset (`maintenance_ref.csv`) contains **10,000 rows** and **14 
 
 ### Step 2: Data Validation & Stratified Preprocessing
 Strict validation checks verify required columns, non-null values, binary target values (`{0, 1}`), and valid machine types (`{L, M, H}`). The dataset is split using stratified sampling and saved to `artifacts/preprocessing/preprocessed_data.pkl`:
+
 * **Train:** `7,000` rows (`237` failures)
 * **Validation:** `1,500` rows (`51` failures)
 * **Test:** `1,500` rows (`51` failures)
@@ -134,10 +135,10 @@ python jenkins/register_best_model.py --export-champion
 docker compose up -d --build
 ```
 
-![Model Export from MLflow](docs/screenshots/Model_Pulling.png)
+![Model Export](docs/screenshots/Model_Pulling.png)
 ![Docker Image Build](docs/screenshots/buildDocker.png)
 ![Docker Compose Port Check](docs/screenshots/3333.png)
-![Docker Compose Running](docs/screenshots/4444.png)
+![Docker Compose Up](docs/screenshots/4444.png)
 
 ---
 
@@ -150,7 +151,7 @@ docker build -t mlops-jenkins -f jenkins\Dockerfile .
 
 ![Jenkins Docker Image Build](docs/screenshots/1.1.png)
 ![Jenkins Plugin Setup](docs/screenshots/2.2.png)
-![Jenkins Pipeline History](docs/screenshots/3.3.png)
+![Jenkins Initial Pipeline](docs/screenshots/3.3.png)
 ![ML Pipeline Success](docs/screenshots/SUCESS%20ML_PIPELINE.png)
 ![Deploy Pipeline Success](docs/screenshots/SUCESS_DEPLOY.png)
 
@@ -168,14 +169,14 @@ kubectl get pods,svc -n predictive-maintenance
 kubectl port-forward -n predictive-maintenance svc/maintenance-frontend-service 3001:3000
 ```
 
-![Docker Desktop Kubernetes Enabled](docs/screenshots/2.1.png)
+![Docker Desktop Kubernetes Running](docs/screenshots/2.1.png)
 ![Applying Kubernetes Manifests](docs/screenshots/3.1.png)
-![Kubernetes Pods Running](docs/screenshots/4.1.png)
+![Pods Running](docs/screenshots/4.1.png)
 ![Port Forwarding Frontend](docs/screenshots/5.1.png)
 
 ---
 
-### Step 7: Live Inference, Web UI & Operations Monitor
+### Step 7: Live Inference, Web UI & Operations Monitor Tests
 
 #### FastAPI Endpoint Verification (`http://localhost:30080`)
 ```powershell
@@ -193,16 +194,25 @@ curl.exe -s http://localhost:30080/health
 '@ | curl.exe -s -X POST http://localhost:30080/predict -H "Content-Type: application/json" -d "@-"
 ```
 
-![High Risk API Response](docs/screenshots/4.4.png)
+![High-Risk API Prediction Result](docs/screenshots/4.4.png)
 
-#### Web Application (`http://localhost:3001`)
+#### Web Application & Live UI Tests (`http://localhost:3001`)
 The Next.js dashboard provides single-machine risk assessment, batch CSV scoring, and a live Operations Monitor showing model readiness (`CHAMPION READY`), drift status (`Drift stable · 0.0%`), and P95 latency (`48 ms`).
 
-![Landing Page](docs/screenshots/11111.jpg)
-![Sensor Input Form](docs/screenshots/22222.jpg)
-![Normal Risk Prediction](docs/screenshots/33333.jpg)
-![High Risk Failure Alert](docs/screenshots/44444.jpg)
-![Operations Monitor](docs/screenshots/Monitoring_5.jpg)
+* **Landing Page (`/`):**
+  ![Landing Page](docs/screenshots/11111.jpg)
+
+* **Sensor Input Form (`/predict`):**
+  ![Sensor Input Form](docs/screenshots/22222.jpg)
+
+* **Normal Operation Test (`Type: M`, `Torque: 40 Nm`, `Tool wear: 100 min` -> `0.0%` Normal Risk):**
+  ![Normal Operating Prediction](docs/screenshots/33333.jpg)
+
+* **High-Stress Failure Test (`Type: L`, `Torque: 68 Nm`, `Tool wear: 220 min` -> `99.8%` High Risk):**
+  ![High Risk Failure Alert](docs/screenshots/44444.jpg)
+
+* **Operations Monitor (`/live` — `CHAMPION READY`, `Drift stable · 0.0%`, `48 ms` P95 Latency):**
+  ![Operations Monitor](docs/screenshots/Monitoring_5.jpg)
 
 ---
 
