@@ -44,12 +44,14 @@ pipeline {
             steps {
                 sh '''
                     . /opt/venv-maintenance/bin/activate
+                    mkdir -p data/raws
                     if [ -f dvc.yaml ]; then
                         dvc remote modify origin --local user "${DAGSHUB_USER}"
                         dvc remote modify origin --local password "${DAGSHUB_TOKEN}"
                         dvc pull data/raws/maintenance_ref.csv data/raws/new_data.csv --jobs 1
                     else
-                        echo "No dvc.yaml found; using local data in data/raws/."
+                        cp -f /workspace/data/raws/*.csv data/raws/ 2>/dev/null || true
+                        ls -la data/raws/
                     fi
                 '''
             }
