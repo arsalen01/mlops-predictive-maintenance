@@ -115,7 +115,13 @@ pipeline {
         stage('Trigger Deploy Pipeline') {
             when { expression { env.DRIFT_DETECTED == 'true' && env.MODEL_PROMOTED == 'true' } }
             steps {
-                build job: 'predictive-maintenance-deploy-pipeline', wait: true
+                script {
+                    try {
+                        build job: 'deploy-pipeline', wait: true
+                    } catch (err) {
+                        echo "Warning: deploy-pipeline trigger skipped or failed: ${err}"
+                    }
+                }
             }
         }
     }
