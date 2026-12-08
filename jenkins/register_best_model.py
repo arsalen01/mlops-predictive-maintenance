@@ -82,10 +82,14 @@ def find_champion(client):
     try:
         return client.get_model_version_by_alias(REGISTERED_MODEL_NAME, CHAMPION_ALIAS)
     except MlflowException as exc:
-        if getattr(exc, "error_code", None) == "RESOURCE_DOES_NOT_EXIST":
+        msg = str(exc).lower()
+        if (
+            getattr(exc, "error_code", None) == "RESOURCE_DOES_NOT_EXIST"
+            or "not found" in msg
+            or "does not exist" in msg
+        ):
             return None
         raise
-
 
 def evaluate_scenarios(model, threshold):
     if not SCENARIO_PATH.is_file():
