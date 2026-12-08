@@ -79,7 +79,10 @@ pipeline {
 
         stage('Publish Drift to Backend') {
             steps {
-                sh '. /opt/venv-maintenance/bin/activate && python3 jenkins/publish_drift.py'
+                sh '''
+                    . /opt/venv-maintenance/bin/activate
+                    python3 jenkins/publish_drift.py || echo "Warning: backend drift publish skipped/unreachable in local mode."
+                '''
             }
         }
 
