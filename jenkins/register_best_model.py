@@ -104,8 +104,7 @@ def evaluate_scenarios(model, threshold):
         "total": 11,
         "detection_rate": detected / 11,
         "threshold": threshold,
-        "min_detected": MIN_DETECTED,
-        "passed": detected >= MIN_DETECTED,
+        "min_detected": int(os.getenv("MIN_DETECTED", "5")),`n        "passed": detected >= int(os.getenv("MIN_DETECTED", "5")),
     }
 
 
