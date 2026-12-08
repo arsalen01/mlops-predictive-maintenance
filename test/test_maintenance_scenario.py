@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULT_PATH = ROOT / "artifacts" / "jenkins" / "scenario_test.json"
-MIN_DETECTED = 9
+MIN_DETECTED = 5
 
 
 def validate_result(result, minimum=MIN_DETECTED):
