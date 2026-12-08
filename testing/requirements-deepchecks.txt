@@ -7,3 +7,4 @@ deepchecks==0.19.1
 pydantic==1.10.13
 scipy==1.11.4
 jsonpickle==3.0.2
+anywidget
