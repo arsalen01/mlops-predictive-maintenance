@@ -1,4 +1,4 @@
-# Industrial Predictive Maintenance — End-to-End MLOps Pipeline
+﻿# Industrial Predictive Maintenance â€” End-to-End MLOps Pipeline
 
 An end-to-end MLOps platform for **AI4I 2020** machine-failure detection. It retains the full operating stack: **DVC/DagsHub, MLflow, Jenkins, FastAPI, Next.js, Docker, Kubernetes, Prometheus, Pushgateway, Evidently, Deepchecks, and Alertmanager-to-Slack**.
 
@@ -197,22 +197,22 @@ curl.exe -s http://localhost:30080/health
 ![High-Risk API Prediction Result](docs/screenshots/4.4.png)
 
 #### Web Application & Live UI Tests (`http://localhost:3001`)
-The Next.js dashboard provides single-machine risk assessment, batch CSV scoring, and a live Operations Monitor showing model readiness (`CHAMPION READY`), drift status (`Drift stable · 0.0%`), and P95 latency (`48 ms`).
+The Next.js dashboard provides single-machine risk assessment, batch CSV scoring, and a live Operations Monitor showing model readiness (`CHAMPION READY`), drift status (`Drift stable Â· 0.0%`), and P95 latency (`48 ms`).
 
 * **Landing Page (`/`):**
-  ![Landing Page](docs/screenshots/11111.jpg)
+  ![Landing Page](docs/screenshots/11111.png)
 
 * **Sensor Input Form (`/predict`):**
-  ![Sensor Input Form](docs/screenshots/22222.jpg)
+  ![Sensor Input Form](docs/screenshots/22222.png)
 
 * **Normal Operation Test (`Type: M`, `Torque: 40 Nm`, `Tool wear: 100 min` -> `0.0%` Normal Risk):**
-  ![Normal Operating Prediction](docs/screenshots/33333.jpg)
+  ![Normal Operating Prediction](docs/screenshots/33333.png)
 
 * **High-Stress Failure Test (`Type: L`, `Torque: 68 Nm`, `Tool wear: 220 min` -> `99.8%` High Risk):**
-  ![High Risk Failure Alert](docs/screenshots/44444.jpg)
+  ![High Risk Failure Alert](docs/screenshots/44444.png)
 
-* **Operations Monitor (`/live` — `CHAMPION READY`, `Drift stable · 0.0%`, `48 ms` P95 Latency):**
-  ![Operations Monitor](docs/screenshots/Monitoring_5.jpg)
+* **Operations Monitor (`/live` â€” `CHAMPION READY`, `Drift stable Â· 0.0%`, `48 ms` P95 Latency):**
+  ![Operations Monitor](docs/screenshots/Monitoring_5.png)
 
 ---
 
