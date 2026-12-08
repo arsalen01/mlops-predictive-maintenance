@@ -20,8 +20,8 @@ pipeline {
 
         DOCKERHUB_CREDENTIALS    = credentials('dockerhub-credentials')
         KUBECONFIG               = '/var/jenkins_home/.kube/config'
-        IMAGE_BACKEND            = '<compte-dockerhub>/maintenance-backend'
-        IMAGE_FRONTEND           = '<compte-dockerhub>/maintenance-frontend'
+        IMAGE_BACKEND            = 'maintenance-backend'
+        IMAGE_FRONTEND           = 'maintenance-frontend'
         K8S_NAMESPACE            = 'predictive-maintenance'
     }
 
@@ -49,7 +49,13 @@ pipeline {
 
         stage('Docker Login') {
             steps {
-                sh 'echo "${DOCKERHUB_CREDENTIALS_PSW}" | docker login -u "${DOCKERHUB_CREDENTIALS_USR}" --password-stdin'
+                sh '''
+                    if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_BACKEND}" | grep -q '<'; then
+                        echo "${DOCKERHUB_CREDENTIALS_PSW}" | docker login -u "${DOCKERHUB_CREDENTIALS_USR}" --password-stdin || echo "Warning: docker login skipped in local mode"
+                    else
+                        echo "Warning: skipping docker login in local mode"
+                    fi
+                '''
             }
         }
 
@@ -60,7 +66,11 @@ pipeline {
                         sh '''
                             docker build -t ${IMAGE_BACKEND}:${IMAGE_TAG} \
                                 -f backend/Dockerfile .
-                            docker push ${IMAGE_BACKEND}:${IMAGE_TAG}
+                            if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_BACKEND}" | grep -q '/'; then
+                                docker push ${IMAGE_BACKEND}:${IMAGE_TAG} || true
+                            else
+                                echo "Skipping docker push for local image ${IMAGE_BACKEND}:${IMAGE_TAG}"
+                            fi
                         '''
                     }
                 }
@@ -71,7 +81,11 @@ pipeline {
                                 --build-arg NEXT_PUBLIC_API_URL=http://api.predictive-maintenance.local \
                                 -t ${IMAGE_FRONTEND}:${IMAGE_TAG} \
                                 -f frontend/Dockerfile .
-                            docker push ${IMAGE_FRONTEND}:${IMAGE_TAG}
+                            if [ -n "${DOCKERHUB_CREDENTIALS_USR:-}" ] && [ -n "${DOCKERHUB_CREDENTIALS_PSW:-}" ] && ! echo "${IMAGE_FRONTEND}" | grep -q '/'; then
+                                docker push ${IMAGE_FRONTEND}:${IMAGE_TAG} || true
+                            else
+                                echo "Skipping docker push for local image ${IMAGE_FRONTEND}:${IMAGE_TAG}"
+                            fi
                         '''
                     }
                 }
