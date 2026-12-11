@@ -1,4 +1,4 @@
-﻿# Industrial Predictive Maintenance â€” End-to-End MLOps Pipeline
+﻿# Industrial Predictive Maintenance” End-to-End MLOps Pipeline
 
 An end-to-end MLOps platform for **AI4I 2020** machine-failure detection. It retains the full operating stack: **DVC/DagsHub, MLflow, Jenkins, FastAPI, Next.js, Docker, Kubernetes, Prometheus, Pushgateway, Evidently, Deepchecks, and Alertmanager-to-Slack**.
 
